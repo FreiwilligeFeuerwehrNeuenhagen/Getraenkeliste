@@ -679,3 +679,48 @@ h3{
 .price-modal .price-error{color:var(--danger);font-size:13px;margin:8px 0 0}
 .price-modal .price-error:empty{display:none}
 .price-modal button:disabled{opacity:.55;cursor:wait}
+
+/* Vorgeschalteter PIN-Zugang */
+.app-login{
+  display:flex;justify-content:center;align-items:flex-start;
+  padding:clamp(20px,7vh,65px) 0 36px;
+}
+.app-login-card{
+  width:100%;max-width:400px;padding:26px 22px 24px;
+  background:var(--surface);border:1px solid var(--border);border-radius:16px;
+  box-shadow:0 12px 40px rgba(0,0,0,.24);
+}
+.app-login-mark{
+  width:60px;height:60px;display:grid;place-items:center;
+  border:1px solid var(--yellow);border-radius:50%;
+  color:var(--yellow);margin:0 auto 20px;
+}
+.app-login-card .section-heading{text-align:center;margin-bottom:26px}
+.app-login-card .yellow-line{margin:0 auto}
+.app-login-card .field-label{display:block;text-align:center;color:var(--yellow);font-size:13px;font-weight:700;margin-bottom:8px}
+.app-login-card .pin-input{width:100%;text-align:center;text-indent:7px;letter-spacing:7px;min-height:56px}
+.app-login-card .pin-input::placeholder{text-align:center}
+.app-login-card .primary-button{
+  width:100%;min-height:52px;margin-top:16px;border:0;border-radius:10px;
+  background:var(--yellow);color:#111;font-weight:850;font-size:16px;cursor:pointer;
+}
+.app-login-card .primary-button:disabled{opacity:.6;cursor:wait}
+.app-login-card .primary-button:focus-visible,.app-logout:focus-visible{
+  outline:2px solid var(--yellow);outline-offset:3px
+}
+.app-login-error{color:var(--danger);font-size:13px;margin:10px 0 0}
+.app-login-error:empty{display:none}
+.app-logout{
+  width:100%;margin-top:10px;padding:13px;
+  border:1px solid var(--border);border-radius:10px;
+  background:transparent;color:var(--yellow);font-weight:700;
+}
+
+
+/* PIN-Verwaltung im Admin-Bereich */
+.admin-page .app-pin-settings .app-pin-setting-input{
+  text-align:center;text-indent:6px;letter-spacing:6px;min-height:50px
+}
+.admin-page .app-pin-change-error{color:var(--danger);font-size:13px;margin:10px 0 0}
+.admin-page .app-pin-change-error:empty{display:none}
+.admin-page .app-pin-settings .primary-button:disabled{opacity:.6;cursor:wait}

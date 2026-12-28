@@ -26,7 +26,9 @@ const db = online
   : null;
 
 let state = {
-  screen: 'users',
+  screen: 'app-login',
+  appUnlocked: false,
+  appUnlockPending: false,
   tab: 'drinks',
   adminTab: 'menu',
 
@@ -132,29 +134,112 @@ function showToast(text) {
    DATEN LADEN
 ========================= */
 
-async function init() {
-  if (!online) {
-    state.drinks = FALLBACK_DRINKS.map(
-      (drink, index) => ({
-        id: String(index),
-        name: drink[0],
-        price: drink[1],
-        icon: drink[2],
-        active: true
-      })
-    );
+// Vor der Anmeldung keine personenbezogenen Daten abrufen.
+function init() {
+  render();
+}
 
-    render();
+async function checkAppPin(event) {
+  event?.preventDefault();
+  if (state.appUnlocked || state.appUnlockPending) return;
+  const field = document.querySelector('#appPin');
+  const errorEl = document.querySelector('#appLoginError');
+  const submit = document.querySelector('#appLoginSubmit');
+  if (!field || !errorEl || !submit) return;
+  const pin = field.value.trim();
+  if (!/^\d{6,12}$/.test(pin)) {
+    errorEl.textContent = 'Bitte eine PIN mit 6 bis 12 Ziffern eingeben.';
     return;
   }
+  if (!online) {
+    errorEl.textContent = 'Keine Datenbankverbindung. Bitte versuche es später erneut.';
+    return;
+  }
+  state.appUnlockPending = true;
+  field.disabled = true;
+  submit.disabled = true;
+  submit.textContent = 'Anmelden …';
+  errorEl.textContent = '';
+  try {
+    const { data, error } = await db.rpc('check_app_pin', { p_pin: pin });
+    if (error) throw error;
+    if (data !== 'ok') {
+      errorEl.textContent = data === 'blocked'
+        ? 'Zu viele Fehlversuche. Bitte warte zwei Minuten.'
+        : data === 'not_configured'
+          ? 'Der App-Zugang wurde noch nicht eingerichtet. Bitte wende dich an den Admin.'
+          : 'Die PIN ist falsch. Bitte erneut versuchen.';
+      field.value = '';
+      return;
+    }
+    await Promise.all([loadUsers(), loadDrinks(), loadSettings()]);
+    state.appUnlocked = true;
+    state.screen = 'users';
+    field.value = '';
+    render();
+  } catch (error) {
+    console.error('App-Anmeldung fehlgeschlagen', error);
+    errorEl.textContent = 'Anmeldung nicht möglich. Bitte versuche es später erneut.';
+  } finally {
+    state.appUnlockPending = false;
+    field.disabled = false;
+    submit.disabled = false;
+    submit.textContent = 'Anmelden';
+    if (!state.appUnlocked) field.focus();
+  }
+}
 
-  await Promise.all([
-    loadUsers(),
-    loadDrinks(),
-    loadSettings()
-  ]);
-
+function lockApp() {
+  state.appUnlocked = false;
+  state.appUnlockPending = false;
+  state.screen = 'app-login';
+  state.tab = 'drinks';
+  state.adminTab = 'menu';
+  state.admin = false;
+  state.user = null;
+  state.pinSet = false;
+  state.users = [];
+  state.drinks = [];
+  state.bookings = [];
+  state.settlements = [];
+  state.corrections = [];
+  state.adminBookings = [];
+  state.adminSettlements = [];
+  state.adminCorrections = [];
+  state.userAccountReady = false;
+  state.adminDataReady = false;
+  state.paypalUrl = '';
+  modal = null;
+  toast = '';
+  window.__pinCallback = null;
   render();
+}
+
+function appLoginScreen() {
+  return `
+    <section class="app-login">
+      <div class="app-login-card">
+        <div class="app-login-mark" aria-hidden="true">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="10" width="16" height="11" rx="2"/>
+            <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>
+          </svg>
+        </div>
+        <div class="section-heading">
+          <h1>Willkommen</h1>
+          <div class="yellow-line"></div>
+        </div>
+        <form onsubmit="checkAppPin(event)">
+          <label for="appPin" class="field-label">Zugangs-PIN</label>
+          <input id="appPin" class="pin-input" type="password" inputmode="numeric"
+                 maxlength="12" autocomplete="off" placeholder="••••••" required>
+          <p id="appLoginError" role="alert" class="app-login-error"></p>
+          <button id="appLoginSubmit" class="primary-button" type="submit">Anmelden</button>
+        </form>
+      </div>
+    </section>
+  `;
 }
 
 async function loadUsers() {
@@ -312,7 +397,7 @@ function appShell(content) {
         <div class="main-subtitle">
           Freiwillige Feuerwehr Neuenhagen
           ${
-            online
+            online && state.appUnlocked
               ? '<span class="online">● synchronisiert</span>'
               : ''
           }
@@ -337,6 +422,11 @@ function render() {
   const root = document.querySelector('#app');
 
   if (!root) return;
+
+  if (!state.appUnlocked || state.screen === 'app-login') {
+    root.innerHTML = appShell(appLoginScreen());
+    return;
+  }
 
   if (state.screen === 'users') {
     root.innerHTML = appShell(userScreen());
@@ -417,6 +507,7 @@ function userScreen() {
       >
         ⚙️ Admin
       </button>
+      <button class="app-logout" onclick="lockApp()">Abmelden</button>
 
     </section>
   `;
@@ -442,6 +533,7 @@ function filterUsers(value) {
 ========================= */
 
 async function selectUser(id) {
+  if (!state.appUnlocked) return;
   const user = state.users.find(
     item => String(item.id) === String(id)
   );
@@ -1091,6 +1183,7 @@ async function confirmRemovePin() {
 ========================= */
 
 function openAdminLogin() {
+  if (!state.appUnlocked) return;
   state.screen = 'admin-login';
   render();
 }
@@ -2233,7 +2326,88 @@ function adminSettings() {
       </button>
 
     </div>
+
+    <div class="settings-card app-pin-settings">
+      <h3>Zugangs-PIN ändern</h3>
+
+      <form onsubmit="saveAppAccessPin(event)" autocomplete="off">
+        <label class="field-label" for="newAppPin">Neuer Zugangs-PIN (6–12 Ziffern)</label>
+        <input id="newAppPin" class="admin-input pin-input app-pin-setting-input"
+          type="password" inputmode="numeric" maxlength="12" autocomplete="new-password" required>
+
+        <label class="field-label" for="repeatAppPin">Neuen Zugangs-PIN wiederholen</label>
+        <input id="repeatAppPin" class="admin-input pin-input app-pin-setting-input"
+          type="password" inputmode="numeric" maxlength="12" autocomplete="new-password" required>
+
+        <label class="field-label" for="confirmAdminPin">Admin-PIN bestätigen</label>
+        <input id="confirmAdminPin" class="admin-input pin-input app-pin-setting-input"
+          type="password" inputmode="numeric" maxlength="12" autocomplete="off" required>
+
+        <p id="appPinChangeError" class="app-pin-change-error" role="alert"></p>
+        <button id="saveAppPinSubmit" type="submit" class="primary-button">Zugangs-PIN speichern</button>
+      </form>
+    </div>
   `;
+}
+
+async function saveAppAccessPin(event) {
+  event?.preventDefault();
+  if (!state.appUnlocked || !state.admin || state.adminTab !== 'settings') return;
+  const newField = document.querySelector('#newAppPin');
+  const repeatField = document.querySelector('#repeatAppPin');
+  const adminField = document.querySelector('#confirmAdminPin');
+  const button = document.querySelector('#saveAppPinSubmit');
+  const message = document.querySelector('#appPinChangeError');
+  if (!newField || !repeatField || !adminField || !button || !message || button.disabled) return;
+  const newPin = newField.value;
+  const repeatedPin = repeatField.value;
+  const adminPin = adminField.value;
+
+  if (!/^\d{6,12}$/.test(newPin)) {
+    message.textContent = 'Der neue Zugangs-PIN muss 6 bis 12 Ziffern enthalten.';
+    return;
+  }
+  if (newPin !== repeatedPin) {
+    message.textContent = 'Die neuen PINs stimmen nicht überein.';
+    return;
+  }
+  if (!adminPin) {
+    message.textContent = 'Bitte die Admin-PIN bestätigen.';
+    return;
+  }
+  if (newPin === adminPin) {
+    message.textContent = 'Bitte einen anderen PIN als die Admin-PIN wählen.';
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = 'Speichern …';
+  newField.disabled = repeatField.disabled = adminField.disabled = true;
+  message.textContent = '';
+  try {
+    const { data, error } = await db.rpc('change_app_pin', {
+      p_admin_pin: adminPin, p_new_pin: newPin
+    });
+    if (error) throw error;
+    if (data !== 'ok') {
+      message.textContent = data === 'wrong_admin'
+        ? 'Die Admin-PIN ist falsch.'
+        : data === 'invalid_pin'
+          ? 'Bitte einen gültigen, von der Admin-PIN verschiedenen Zugangs-PIN wählen.'
+          : 'Zugangs-PIN konnte nicht gespeichert werden.';
+      adminField.value = '';
+      return;
+    }
+    newField.value = repeatField.value = adminField.value = '';
+    showToast('Zugangs-PIN geändert');
+  } catch {
+    message.textContent = 'Zugangs-PIN konnte nicht gespeichert werden. Bitte erneut versuchen.';
+    adminField.value = '';
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Zugangs-PIN speichern';
+    newField.disabled = repeatField.disabled = adminField.disabled = false;
+  }
 }
 
 async function savePaypalUrl() {
