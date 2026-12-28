@@ -724,3 +724,46 @@ h3{
 .admin-page .app-pin-change-error{color:var(--danger);font-size:13px;margin:10px 0 0}
 .admin-page .app-pin-change-error:empty{display:none}
 .admin-page .app-pin-settings .primary-button:disabled{opacity:.6;cursor:wait}
+
+/* Persönlicher Buchungsverlauf für Administratoren */
+.admin-page .admin-row-actions .booking-history-button{
+  width:100%;font-size:13px;
+}
+.admin-page .profile-balance{font-size:clamp(20px,5.5vw,28px)}
+.admin-page .cancelled-booking .admin-account-right>strong{
+  text-decoration:line-through;color:var(--muted)
+}
+.admin-page .cancelled-booking .cancelled-label{color:var(--muted);font-weight:700}
+.admin-page .admin-cancel-booking{
+  background:transparent!important;color:var(--yellow)!important;
+  font-size:13px;
+}
+.admin-cancel-error{color:var(--danger);font-size:13px;margin:10px 0 0}
+.admin-cancel-error:empty{display:none}
+.cancel-booking-modal button:disabled{opacity:.6;cursor:wait}
+
+/* Kassenbuch – gleiche Schwarz/Gelb-Gestaltung wie die Admin-Kacheln */
+.cashbook-balance strong{margin:8px 0 12px;overflow-wrap:anywhere}
+.cashbook-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.cashbook-metric{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px;min-width:0}
+.cashbook-metric span,.cashbook-metric small{display:block;color:var(--muted);font-size:12px;line-height:1.4}
+.cashbook-metric strong{display:block;color:var(--yellow);font-size:23px;margin:6px 0;overflow-wrap:anywhere}
+.cashbook-metric:last-child{grid-column:1/-1}
+.cashbook-unlock p,.cashbook-setup p{line-height:1.5;margin:0 0 12px}
+.admin-page .cashbook-income,.admin-page .cashbook-row>.cashbook-income{color:var(--green)}
+.admin-page .cashbook-expense,.admin-page .cashbook-row>.cashbook-expense{color:var(--danger)}
+.cashbook-add{margin-bottom:20px}
+.cashbook-note{font-size:12px;line-height:1.5;margin:16px 0}
+#cashEntryError:not(:empty){color:var(--danger);min-height:20px}
+@media(max-width:350px){.cashbook-grid{grid-template-columns:1fr}}
+
+/* Belegpflicht / Kassenzettel */
+.receipt-file{padding:10px;font-size:13px}
+.receipt-file::file-selector-button{border:0;border-radius:6px;padding:8px 10px;margin-right:8px;background:var(--yellow);color:#111;font-weight:800;cursor:pointer}
+.admin-modal .receipt-help{font-size:12px;margin:6px 0 0}
+.cashbook-row .receipt-link{margin-top:9px;background:transparent;border:1px solid var(--yellow);border-radius:8px;color:var(--yellow);font-size:12px;font-weight:700;min-height:44px;padding:8px 10px;text-align:left}
+.receipt-modal{max-width:560px}
+.receipt-image-wrap{overflow:auto;max-height:62dvh;border-radius:8px;background:#fff;margin-top:12px}
+.receipt-image-wrap img{display:block;width:100%;height:auto;max-width:none}
+.receipt-image-wrap.receipt-zoom img{width:max(100%,1000px)}
+.admin-modal #receiptError:not(:empty){color:var(--danger)}

@@ -31,6 +31,15 @@ let state = {
   appUnlockPending: false,
   tab: 'drinks',
   adminTab: 'menu',
+  cashbook: null,
+  cashbookToken: null,
+  cashbookError: '',
+  cashbookBusy: false,
+  cashbookGeneration: 0,
+  cashbookHistoryLimit: 50,
+  adminProfileId: null,
+  adminBookingLimit: 30,
+  adminProfileLoading: false,
 
   users: [],
   drinks: [],
@@ -196,11 +205,15 @@ async function checkAppPin(event) {
 }
 
 function lockApp() {
+  endCashbookSession();
+  clearCashbook();
   state.appUnlocked = false;
   state.appUnlockPending = false;
   state.screen = 'app-login';
   state.tab = 'drinks';
   state.adminTab = 'menu';
+  state.adminProfileId = null;
+  state.adminProfileLoading = false;
   state.admin = false;
   state.user = null;
   state.pinSet = false;
@@ -968,44 +981,37 @@ async function confirmBooking(id) {
   showToast(`${drink.name} gebucht`);
 }
 function canUndo(booking) {
-  if (
-    !booking.created_at ||
-    booking.cancelled_at
-  ) {
-    return false;
-  }
-
-  return (
-    Date.now() -
-    new Date(booking.created_at).getTime()
-  ) <= 1 * 60 * 1000;
+  if (!booking?.created_at || booking.cancelled_at) return false;
+  const age = Date.now() - new Date(booking.created_at).getTime();
+  return Number.isFinite(age) && age >= 0 && age <= 60 * 1000;
 }
 
 async function undoBooking(id) {
+  if (!state.appUnlocked || !state.user) return;
+  const booking = state.bookings.find(item =>
+    String(item.id) === String(id) && String(item.user_id) === String(state.user.id));
+  if (!canUndo(booking)) {
+    showToast('Die Stornofrist von einer Minute ist abgelaufen');
+    return;
+  }
   if (!online) {
-    const booking = state.bookings.find(
-      item => String(item.id) === String(id)
-    );
-
-    if (booking) {
-      booking.cancelled_at =
-        new Date().toISOString();
-    }
-
+    booking.cancelled_at = new Date().toISOString();
     showToast('Buchung storniert');
     return;
   }
 
-  const { error } = await db
+  const { data, error } = await db
     .from('bookings')
-    .update({
-      cancelled_at: new Date().toISOString()
-    })
-    .eq('id', id);
+    .update({ cancelled_at: new Date().toISOString() })
+    .eq('id', id)
+    .eq('user_id', state.user.id)
+    .select('id,cancelled_at')
+    .maybeSingle();
 
-  if (error) {
-    console.error(error);
-    showToast('Stornierung fehlgeschlagen');
+  if (error || !data?.cancelled_at) {
+    if (error) console.error(error);
+    await loadUserAccount();
+    showToast('Stornierung nicht möglich – bitte an den Admin wenden');
     return;
   }
 
@@ -1260,9 +1266,22 @@ async function checkAdminPin() {
     return;
   }
 
+  let cashbookToken=null;
+  try {
+    const {data:session,error:sessionError}=await db.rpc('open_cashbook_session',{p_pin:pin});
+    if(!sessionError && session?.status==='ok' && cashbookReceiptId(session.token)) cashbookToken=session.token;
+  } catch { /* Andere Admin-Funktionen bleiben bei fehlender Kassenmigration nutzbar. */ }
+  if(!state.appUnlocked || state.screen!=='admin-login'){
+    if(cashbookToken) revokeCashbookToken(cashbookToken);
+    return;
+  }
+  endCashbookSession();
+  state.cashbookToken=cashbookToken;
   state.admin = true;
   state.screen = 'admin';
   state.adminTab = 'menu';
+  state.adminProfileId = null;
+  state.adminProfileLoading = false;
 
   await Promise.all([
     loadUsers(),
@@ -1275,6 +1294,10 @@ async function checkAdminPin() {
 }
 
 function leaveAdmin() {
+  endCashbookSession();
+  clearCashbook();
+  state.adminProfileId = null;
+  state.adminProfileLoading = false;
   state.admin = false;
   state.screen = 'users';
   render();
@@ -1285,6 +1308,7 @@ function leaveAdmin() {
 
 const ADMIN_SECTIONS = [
   ['payments', 'Zahlungen', '€'],
+  ['cashbook', 'Kassenbuch', '📒'],
   ['drinks', 'Getränke', '🥤'],
   ['users', 'Benutzer', '👥'],
   ['settings', 'Einstellungen', '⚙']
@@ -1293,7 +1317,8 @@ const ADMIN_SECTIONS = [
 function adminScreen() {
   const isMenu = state.adminTab === 'menu';
   const section = ADMIN_SECTIONS.find(item => item[0] === state.adminTab);
-  const title = isMenu ? 'Admin-Bereich' : section?.[1] || 'Admin-Bereich';
+  const isProfile = state.adminTab === 'users' && state.adminProfileId !== null;
+  const title = isMenu ? 'Admin-Bereich' : isProfile ? 'Buchungsverlauf' : section?.[1] || 'Admin-Bereich';
   const menu = ADMIN_SECTIONS.map(([id, label, icon]) => `
     <button class="person-card admin-menu-card" onclick="setAdminTab('${id}')">
       <span class="person-initials admin-menu-icon" aria-hidden="true">${icon}</span>
@@ -1303,7 +1328,7 @@ function adminScreen() {
   return `
     <section class="admin-page">
       <div class="app-topline">
-        <button class="back-button" onclick="${isMenu ? 'leaveAdmin()' : "setAdminTab('menu')"}">← ${isMenu ? 'Startseite' : 'Admin-Menü'}</button>
+        <button class="back-button" onclick="${isMenu ? 'leaveAdmin()' : isProfile ? "setAdminTab('users')" : "setAdminTab('menu')"}">← ${isMenu ? 'Startseite' : isProfile ? 'Benutzer' : 'Admin-Menü'}</button>
         <strong>Admin</strong>
       </div>
       <div class="section-heading">
@@ -1312,9 +1337,11 @@ function adminScreen() {
       </div>
       ${isMenu
         ? `<div class="person-grid admin-menu-grid">${menu}</div>`
-        : !state.adminDataReady && ['payments','users'].includes(state.adminTab)
-          ? '<div class="settings-card"><p>Kontodaten konnten nicht geladen werden.</p><button class="primary-button" onclick="reloadAdminAccounts()">Erneut laden</button></div>'
-          : adminTabContent()}
+        : isProfile && state.adminProfileLoading
+          ? '<div class="settings-card"><p class="muted" role="status">Buchungen werden geladen …</p></div>'
+          : !state.adminDataReady && ['payments','users'].includes(state.adminTab)
+            ? '<div class="settings-card"><p>Kontodaten konnten nicht geladen werden.</p><button class="primary-button" onclick="reloadAdminAccounts()">Erneut laden</button></div>'
+            : adminTabContent()}
     </section>
   `;
 }
@@ -1326,11 +1353,16 @@ async function reloadAdminAccounts() {
 
 function setAdminTab(tab) {
   if (!state.admin) return;
+  if (state.adminTab !== tab) clearCashbook();
   state.adminTab = tab;
+  state.adminProfileId = null;
+  state.adminProfileLoading = false;
   render();
+  if(tab==='cashbook') return loadCashbook();
 }
 
 function adminTabContent() {
+  if (state.adminTab === 'cashbook') return adminCashbook();
   if (state.adminTab === 'payments') {
     return `
       ${adminAccounts()}
@@ -1346,11 +1378,278 @@ function adminTabContent() {
   }
 
   if (state.adminTab === 'users') {
-    return adminUsers();
+    return state.adminProfileId !== null ? adminUserBookings() : adminUsers();
   }
 
   return adminSettings();
 }
+
+/* =========================
+   ADMIN KASSENBUCH
+========================= */
+
+function revokeCashbookToken(token) {
+  if(!token || !db)return;
+  // Lokales Abmelden ist sofort wirksam; serverseitiger Widerruf nach Möglichkeit.
+  try{Promise.resolve(db.rpc('close_cashbook_session',{p_token:token})).catch(()=>{});}catch{}
+}
+function endCashbookSession() {
+  const token=state.cashbookToken;
+  state.cashbookToken=null;
+  revokeCashbookToken(token);
+}
+function cashbookSessionExpired() {
+  endCashbookSession();
+  clearCashbook();
+  modal=null;
+  state.cashbookError='Die Admin-Sitzung ist abgelaufen. Bitte melde dich erneut als Admin an.';
+  render();
+}
+function cashbookReLogin() {
+  leaveAdmin();
+  openAdminLogin();
+}
+
+function clearCashbook() {
+  state.cashbook = null;
+  state.cashbookBusy = false;
+  state.cashbookGeneration++;
+  state.cashbookHistoryLimit=50;
+  state.cashbookError='';
+  if(modal && (modal.includes("receipt-modal") || modal.includes("cashbook-entry-modal"))) modal=null;
+}
+
+function cashbookOpenAccounts() {
+  const values = state.users.map(user => adminBalance(user.id)).filter(value => value > 0);
+  return { count: values.length, total: Math.round(values.reduce((sum,value) => sum + value,0)*100)/100 };
+}
+
+function adminCashbook() {
+  const book = state.cashbook;
+  if (!book) return `
+    <div class="settings-card cashbook-unlock">
+      ${state.cashbookBusy?'<p role="status">Kassenbuch wird geladen …</p>':
+        state.cashbookToken?`<p>${esc(state.cashbookError || 'Kassenbuch konnte nicht geladen werden.')}</p><button class="primary-button" onclick="loadCashbook()">Erneut laden</button>`:
+        `<p>${esc(state.cashbookError || 'Keine gültige Kassensitzung. Bitte melde dich erneut als Admin an. Falls das Problem bleibt, aktualisiere die Kassenbuch-Datenbank.')}</p><button class="primary-button" onclick="cashbookReLogin()">Erneut anmelden</button>`}
+    </div>`;
+  const open = cashbookOpenAccounts();
+  const accounts = state.adminDataReady
+    ? `<strong>${euro(open.total)}</strong><small>${open.count} ${open.count===1?'Person':'Personen'} mit offenen Beträgen</small>`
+    : '<small>Kontodaten konnten nicht geladen werden.</small>';
+  const openCard = `<div class="cashbook-metric"><span>Offene Zahlungen</span>${accounts}</div>`;
+  if (!book.opening) return `
+    <div class="cashbook-grid">${openCard}</div>
+    <div class="settings-card cashbook-setup">
+      <h3>Kasse einrichten</h3>
+      <p>Trage einmal ein, wie viel Geld aktuell insgesamt verfügbar ist (Bar, PayPal, Überweisung usw.).</p>
+      <p class="muted">Erst danach verbuchte Zahlungen werden als neue Einnahmen gezählt. Frühere Zahlungen bleiben im Zahlungsverlauf erhalten.</p>
+      <button class="primary-button" onclick="openCashbookEntry('opening')">Startbestand eintragen</button>
+    </div>`;
+  const rows = (book.history || []).slice(0,state.cashbookHistoryLimit).map(row => `
+    <div class="admin-payment-row cashbook-row">
+      <div><strong>${esc(row.description)}</strong><small>${esc(formatDate(row.at))}${row.kind==='income' && row.method?' · '+esc(row.method):''} · ${row.kind==='income'?'Einnahme':'Ausgabe'}</small>
+        ${row.kind==='expense'?(row.has_receipt && cashbookReceiptId(row.entry_id)?`<button class="receipt-link" type="button" onclick="openCashbookReceipt('${row.entry_id}')">▤ Kassenzettel ansehen</button>`:'<small>Altbestand · kein Beleg hinterlegt</small>'):''}
+      </div>
+      <strong class="${row.kind==='income'?'cashbook-income':'cashbook-expense'}">${row.kind==='income'?'+':'−'} ${euro(row.amount)}</strong>
+    </div>`).join('');
+  return `
+    <div class="admin-summary cashbook-balance">
+      <small>Aktuell verfügbar · alle Zahlungsarten</small>
+      <strong>${euro(book.balance)}</strong>
+      <small>Startbestand: ${euro(book.opening.amount)} · seit ${esc(formatDate(book.opening.opened_at))}</small>
+    </div>
+    <div class="cashbook-grid">
+      <div class="cashbook-metric"><span>Einnahmen seit Start</span><strong class="cashbook-income">${euro(book.income)}</strong></div>
+      <div class="cashbook-metric"><span>Ausgaben seit Start</span><strong class="cashbook-expense">${euro(book.expenses)}</strong></div>
+      ${openCard}
+    </div>
+    <button class="primary-button cashbook-add" onclick="openCashbookEntry('expense')">＋ Ausgabe eintragen</button>
+    <div class="admin-section-head"><h3>Kassenverlauf</h3><button onclick="refreshCashbook()">Aktualisieren</button></div>
+    <div class="admin-list">${rows || '<p class="muted">Noch keine Einnahmen oder Ausgaben seit Einrichtung.</p>'}</div>
+    ${(book.history||[]).length>state.cashbookHistoryLimit?`<button class="primary-button" onclick="state.cashbookHistoryLimit+=50;render()">Weitere Einträge anzeigen</button>`:''}
+    <p class="muted cashbook-note">Offene Beträge sind kein verfügbares Geld. Kein automatischer Bank- oder PayPal-Abgleich.</p>`;
+}
+
+function refreshCashbook(){
+  clearCashbook();
+  return loadCashbook();
+}
+async function loadCashbook() {
+  if(!state.admin || state.adminTab!=='cashbook' || state.cashbookBusy || !state.cashbookToken)return;
+  const token=state.cashbookToken,generation=state.cashbookGeneration;
+  state.cashbookBusy=true;
+  state.cashbookError='';
+  render();
+  try{
+    const {data,error}=await db.rpc('get_cashbook',{p_token:token});
+    if(generation!==state.cashbookGeneration)return;
+    if(data?.status==='session_expired'){cashbookSessionExpired();return;}
+    if(error || data?.status!=='ok')throw new Error('Kassenbuch nicht verfügbar');
+    await Promise.all([loadUsers(),loadAdminData()]);
+    if(generation!==state.cashbookGeneration || !state.admin || state.adminTab!=='cashbook')return;
+    state.cashbook=data;
+  }catch{
+    if(generation===state.cashbookGeneration)state.cashbookError='Kassenbuch konnte nicht geladen werden. Bitte erneut versuchen.';
+  }finally{
+    if(generation===state.cashbookGeneration){state.cashbookBusy=false;render();}
+  }
+}
+
+function openCashbookEntry(kind) {
+  if (!state.admin || !state.cashbookToken || !state.cashbook || state.cashbookBusy) return;
+  const opening=kind==='opening';
+  if (opening===!!state.cashbook.opening) return;
+  const entryId=opening?'':crypto.randomUUID();
+  modal=`
+    <div class="modal-wrap"><div class="modal admin-modal cashbook-entry-modal">
+      <h3>${opening?'Startbestand eintragen':'Ausgabe eintragen'}</h3>
+      <form onsubmit="saveCashbookEntry(event,'${kind}','${entryId}')">
+        <label class="field-label" for="cashEntryAmount">Betrag in Euro</label>
+        <input class="admin-input" id="cashEntryAmount" inputmode="decimal" placeholder="0,00" required>
+        ${opening?'<p class="muted">Der Startbestand wird einmalig festgelegt.</p>':`
+        <label class="field-label" for="cashEntryDescription">Verwendungszweck</label>
+        <input class="admin-input" id="cashEntryDescription" maxlength="200" value="Getränkeeinkauf" required>
+        <label class="field-label" for="cashEntryReceipt">Kassenzettel (Pflichtfeld)</label>
+        <input class="admin-input receipt-file" id="cashEntryReceipt" type="file" accept="image/*" required>
+        <p class="receipt-help">Foto aufnehmen oder aus der Galerie auswählen. Max. 25 MB.</p>`}
+        <p id="cashEntryError" role="alert" class="form-error"></p>
+        <div class="modal-actions"><button type="button" class="secondary" id="cashEntryCancel" onclick="closeModal()">Abbrechen</button><button type="submit" id="cashEntrySave">Speichern</button></div>
+      </form>
+    </div></div>`;
+  render();
+}
+
+async function saveCashbookEntry(event,kind,entryId) {
+  event?.preventDefault();
+  if (!state.admin || state.adminTab!=='cashbook' || !state.cashbook || state.cashbookBusy) return;
+  const value=id=>document.querySelector('#'+id)?.value || '';
+  const amount=parseAmountCents(value('cashEntryAmount'));
+  const opening=kind==='opening';
+  const description=value('cashEntryDescription').trim();
+  const token=state.cashbookToken;
+  const err=document.querySelector('#cashEntryError');
+  const fail=text=>{if(err)err.textContent=text;else showToast(text);};
+  if(amount===null || (!opening && amount===0)) return fail('Bitte einen gültigen Betrag eingeben.');
+  if(!opening && (!description || description.length>200)) return fail('Bitte einen Verwendungszweck eingeben.');
+  const receiptField=document.querySelector('#cashEntryReceipt');
+  const receiptFile=receiptField?.files?.[0];
+  if(!opening && !receiptFile) return fail('Bitte ein Foto des Kassenzettels anhängen.');
+  if(!token) return cashbookSessionExpired();
+  const generation=state.cashbookGeneration;
+  state.cashbookBusy=true;
+  const save=document.querySelector('#cashEntrySave'), cancel=document.querySelector('#cashEntryCancel');
+  if(save)save.disabled=true;
+  if(cancel)cancel.disabled=true;
+  if(receiptField)receiptField.disabled=true;
+  if(err)err.textContent='';
+  try{
+    let receiptBase64=null;
+    if(!opening){
+      try{receiptBase64=await encodeReceiptImage(receiptFile);}
+      catch(error){return fail(error?.message || 'Kassenzettel konnte nicht verarbeitet werden.');}
+    }
+    if(generation!==state.cashbookGeneration)return;
+    const {data,error}=await db.rpc(opening?'set_cashbook_opening':'add_cashbook_expense',opening?
+      {p_amount:amount/100,p_token:token}:
+      {p_amount:amount/100,p_description:description,p_method:'Sonstiges',p_entry_id:entryId,p_token:token,p_receipt_base64:receiptBase64});
+    if(generation!==state.cashbookGeneration)return;
+    if(data?.status==='session_expired')return cashbookSessionExpired();
+    if (error || data?.status!=='ok') {
+      if(data?.status==='already_open'){
+        modal=null;await refreshCashbook();return showToast('Kasse bereits eingerichtet.');
+      }
+      return fail(['receipt_required','invalid_receipt'].includes(data?.status)?'Ein gültiges Kassenzettel-Foto ist erforderlich.':'Speichern fehlgeschlagen. Bitte erneut versuchen.');
+    }
+    state.cashbook=data;
+    modal=null;
+    render();
+    showToast(opening?'Startbestand gespeichert':'Ausgabe gespeichert');
+  }catch{if(generation===state.cashbookGeneration)fail('Speichern fehlgeschlagen. Bitte erneut versuchen.');}
+  finally{
+    if(generation===state.cashbookGeneration)state.cashbookBusy=false;
+    if(save)save.disabled=false;
+    if(cancel)cancel.disabled=false;
+    if(receiptField)receiptField.disabled=false;
+  }
+}
+
+/* Kassenzettel werden als JPEG ohne Metadaten auf eine handliche Größe gebracht. */
+async function encodeReceiptImage(file) {
+  if (!file || !file.size || file.size > 25 * 1024 * 1024) throw new Error('Bitte ein Bild mit höchstens 25 MB auswählen.');
+  const url=URL.createObjectURL(file);
+  try {
+    const image=new Image();
+    await new Promise((resolve,reject)=>{
+      image.onload=resolve;
+      image.onerror=()=>reject(new Error('Das Bild konnte nicht geöffnet werden. Bitte JPG oder PNG auswählen.'));
+      image.src=url;
+    });
+    if(!image.naturalWidth || !image.naturalHeight) throw new Error('Ungültiges Bild.');
+    const ratio=Math.min(1,3600/Math.max(image.naturalWidth,image.naturalHeight),
+      Math.sqrt(10000000/(image.naturalWidth*image.naturalHeight)));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(image.naturalWidth*ratio));
+    canvas.height=Math.max(1,Math.round(image.naturalHeight*ratio));
+    const context=canvas.getContext('2d');
+    if(!context)throw new Error('Bildverarbeitung nicht verfügbar.');
+    context.fillStyle='#fff';
+    context.fillRect(0,0,canvas.width,canvas.height);
+    context.drawImage(image,0,0,canvas.width,canvas.height);
+    for(const quality of [.92,.85,.75,.65,.55]){
+      const data=canvas.toDataURL('image/jpeg',quality);
+      if(data.startsWith('data:image/jpeg;base64,') && data.length-23<=4194304)
+        return data.slice(23);
+    }
+    throw new Error('Das Bild ist zu groß. Bitte ein kleineres Foto auswählen.');
+  }finally{URL.revokeObjectURL(url);}
+}
+
+function cashbookReceiptId(id) {
+  return typeof id==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
+async function openCashbookReceipt(id) {
+  if(!state.admin || state.adminTab!=='cashbook' || state.cashbookBusy || !cashbookReceiptId(id))return;
+  const row=state.cashbook?.history?.find(x=>x.entry_id===id && x.has_receipt);
+  if(!row)return;
+  const token=state.cashbookToken;
+  if(!token)return cashbookSessionExpired();
+  const generation=state.cashbookGeneration;
+  state.cashbookBusy=true;
+  modal=`<div class="modal-wrap"><div class="modal admin-modal receipt-modal">
+    <h3>Kassenzettel</h3><div class="payment-open"><span>${esc(row.description)}</span><strong>${euro(row.amount)}</strong></div>
+    <p role="status">Kassenzettel wird geladen …</p>
+    <div class="modal-actions"><button class="secondary" type="button" onclick="closeModal()">Schließen</button></div>
+    </div></div>`;
+  const originalModal=modal;
+  render();
+  try{
+    const {data,error}=await db.rpc('get_cashbook_receipt',{p_entry_id:id,p_token:token});
+    if(generation!==state.cashbookGeneration || modal!==originalModal)return;
+    if(data?.status==='session_expired'){cashbookSessionExpired();return;}
+    if(error || data?.status!=='ok')throw new Error('Beleg nicht verfügbar');
+    const base64=data.receipt_base64;
+    if(typeof base64!=='string' || base64.length>4194304 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || !base64.startsWith('/9j/')){
+      throw new Error('Ungültige Bilddatei.');
+    }
+    modal=`<div class="modal-wrap"><div class="modal admin-modal receipt-modal">
+      <h3>Kassenzettel</h3><div class="payment-open"><span>${esc(row.description)}</span><strong>${euro(row.amount)}</strong></div>
+      <p class="muted">${esc(formatDate(row.at))}</p>
+      <div class="receipt-image-wrap" id="receiptImageWrap"><img src="data:image/jpeg;base64,${base64}" alt="Kassenzettel für ${esc(row.description)}"></div>
+      <div class="modal-actions"><button class="secondary" type="button" id="receiptZoomButton" onclick="toggleReceiptZoom()">Vergrößern</button><button type="button" onclick="closeModal()">Schließen</button></div>
+    </div></div>`;
+    render();
+  }catch{if(generation===state.cashbookGeneration && modal===originalModal){modal=null;showToast('Beleg konnte nicht geladen werden.');}}
+  finally{
+    if(generation===state.cashbookGeneration)state.cashbookBusy=false;
+  }
+}
+
+function toggleReceiptZoom() {
+  const box=document.querySelector('#receiptImageWrap'),button=document.querySelector('#receiptZoomButton');
+  if(box && button)button.textContent=box.classList.toggle('receipt-zoom')?'Verkleinern':'Vergrößern';
+}
+
 
 /* =========================
    ADMIN KONTEN
@@ -2016,6 +2315,9 @@ function adminUsers() {
         </div>
 
         <div class="admin-row-actions">
+          <button class="booking-history-button" onclick="openAdminUserBookings('${user.id}')">
+            ☷ <span>Buchungen</span>
+          </button>
           <button class="balance-edit-button" onclick="openBalanceCorrection('${user.id}')">
             € <span>Kontostand ändern</span>
           </button>
@@ -2062,6 +2364,131 @@ function adminUsers() {
       ${rows}
     </div>
   `;
+}
+
+async function openAdminUserBookings(userId) {
+  if (!state.appUnlocked || !state.admin) return;
+  if (!state.users.some(user => String(user.id) === String(userId))) return;
+  state.adminTab = 'users';
+  state.adminProfileId = userId;
+  state.adminBookingLimit = 30;
+  state.adminProfileLoading = true;
+  render();
+  await loadAdminData();
+  if (String(state.adminProfileId) !== String(userId)) return;
+  state.adminProfileLoading = false;
+  render();
+}
+
+function adminUserBookings() {
+  const user = state.users.find(item => String(item.id) === String(state.adminProfileId));
+  if (!user) return '<p class="muted">Benutzer nicht gefunden.</p>';
+  const all = state.adminBookings.filter(booking => String(booking.user_id) === String(user.id));
+  const rows = all.slice(0, state.adminBookingLimit).map(booking => `
+    <div class="admin-account-card admin-history-booking ${booking.cancelled_at ? 'cancelled-booking' : ''}">
+      <div>
+        <strong>${esc(booking.drink_name || 'Getränk')}</strong>
+        <small>${esc(formatDate(booking.created_at))}</small>
+        ${booking.cancelled_at ? `<small class="cancelled-label">Storniert · ${esc(formatDate(booking.cancelled_at))}</small>` : ''}
+      </div>
+      <div class="admin-account-right">
+        <strong>${euro(booking.price)}</strong>
+        ${booking.cancelled_at ? '' : `<button class="admin-cancel-booking" onclick="openAdminBookingCancellation('${user.id}','${booking.id}')">Stornieren</button>`}
+      </div>
+    </div>`).join('');
+
+  return `
+    <div class="admin-summary">
+      <small>${esc(user.name)}</small>
+      <strong class="profile-balance">${esc(balanceLabel(adminBalance(user.id)))}</strong>
+    </div>
+    <div class="admin-section-head">
+      <h3>Getränkebuchungen (${all.length})</h3>
+      <button onclick="openAdminUserBookings('${user.id}')">Aktualisieren</button>
+    </div>
+    <div class="admin-list">${rows || '<p class="muted">Noch keine Getränkebuchungen vorhanden.</p>'}</div>
+    ${all.length > state.adminBookingLimit ? '<button class="primary-button" onclick="showMoreAdminBookings()">Weitere Buchungen anzeigen</button>' : ''}
+  `;
+}
+
+function showMoreAdminBookings() {
+  if (!state.admin || state.adminProfileId === null) return;
+  state.adminBookingLimit += 30;
+  render();
+}
+
+function openAdminBookingCancellation(userId, bookingId) {
+  if (!state.appUnlocked || !state.admin || !state.adminDataReady ||
+      String(state.adminProfileId) !== String(userId)) return;
+  const user = state.users.find(item => String(item.id) === String(userId));
+  const booking = state.adminBookings.find(item =>
+    String(item.id) === String(bookingId) && String(item.user_id) === String(userId));
+  if (!user || !booking || booking.cancelled_at) return;
+  modal = `
+    <div class="modal-wrap">
+      <div class="modal admin-modal cancel-booking-modal" role="dialog" aria-modal="true" aria-labelledby="adminCancelTitle">
+        <h3 id="adminCancelTitle">Buchung stornieren</h3>
+        <div class="yellow-line"></div>
+        <p>${esc(user.name)} · ${esc(booking.drink_name || 'Getränk')}<br>${esc(formatDate(booking.created_at))}</p>
+        <div class="payment-open">Buchungsbetrag: <strong>${euro(booking.price)}</strong></div>
+        <p class="muted">Der Betrag wird automatisch vom offenen Saldo abgezogen. Die Buchung bleibt als storniert vermerkt.</p>
+        <form onsubmit="saveAdminBookingCancellation(event,'${user.id}','${booking.id}')">
+          <label class="field-label" for="adminCancelPin">Admin-PIN bestätigen</label>
+          <input id="adminCancelPin" class="admin-input" type="password" inputmode="numeric" autocomplete="off" required>
+          <p id="adminCancelError" role="alert" class="admin-cancel-error"></p>
+          <div class="modal-actions">
+            <button type="button" class="secondary" id="adminCancelBack" onclick="closeModal()">Abbrechen</button>
+            <button type="submit" id="adminCancelSave">Stornieren</button>
+          </div>
+        </form>
+      </div>
+    </div>`;
+  render();
+}
+
+async function saveAdminBookingCancellation(event, userId, bookingId) {
+  event?.preventDefault();
+  if (!state.appUnlocked || !state.admin || String(state.adminProfileId) !== String(userId)) return;
+  const field = document.querySelector('#adminCancelPin');
+  const message = document.querySelector('#adminCancelError');
+  const button = document.querySelector('#adminCancelSave');
+  const back = document.querySelector('#adminCancelBack');
+  if (!field || !message || !button || button.disabled) return;
+  const pin = field.value;
+  if (!pin) {
+    message.textContent = 'Bitte die Admin-PIN bestätigen.';
+    return;
+  }
+  field.disabled = button.disabled = true;
+  if (back) back.disabled = true;
+  message.textContent = '';
+  try {
+    const { data, error } = await db.rpc('admin_cancel_booking', {
+      p_user_id: userId, p_booking_id: bookingId, p_admin_pin: pin
+    });
+    if (error) throw error;
+    if (data === 'wrong_admin') {
+      message.textContent = 'Die Admin-PIN ist falsch.';
+      field.value = '';
+      return;
+    }
+    if (!['ok','already_cancelled','not_found'].includes(data)) {
+      message.textContent = 'Buchung konnte nicht storniert werden.';
+      return;
+    }
+    field.value = '';
+    modal = null;
+    await loadAdminData();
+    if (String(state.user?.id) === String(userId)) await loadUserAccount();
+    showToast(data === 'ok' ? (state.adminDataReady ? 'Buchung storniert' : 'Storniert – Kontodaten bitte neu laden')
+      : data === 'already_cancelled' ? 'Buchung wurde bereits storniert' : 'Buchung nicht gefunden');
+  } catch {
+    message.textContent = 'Stornierung fehlgeschlagen. Bitte erneut versuchen.';
+    field.value = '';
+  } finally {
+    field.disabled = button.disabled = false;
+    if (back) back.disabled = false;
+  }
 }
 
 function openBalanceCorrection(userId) {
