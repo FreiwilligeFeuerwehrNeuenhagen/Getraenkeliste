@@ -28,7 +28,7 @@ const db = online
 let state = {
   screen: 'users',
   tab: 'drinks',
-  adminTab: 'accounts',
+  adminTab: 'menu',
 
   users: [],
   drinks: [],
@@ -37,6 +37,9 @@ let state = {
 
   adminBookings: [],
   adminSettlements: [],
+  corrections: [],
+  adminCorrections: [],
+  adminDataReady: false,
 
   user: null,
   pinSet: false,
@@ -47,6 +50,8 @@ let state = {
 
 let modal = null;
 let toast = '';
+let toastTimer = null;
+let adminDialogResolve = null;
 
 /* =========================
    HILFSFUNKTIONEN
@@ -116,9 +121,10 @@ function showToast(text) {
   toast = text;
   render();
 
-  setTimeout(() => {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
     toast = '';
-    render();
+    document.querySelector('.toast')?.remove();
   }, 1800);
 }
 
@@ -194,61 +200,51 @@ async function loadSettings() {
   state.paypalUrl = data?.paypal_url || '';
 }
 
-async function loadUserAccount() {
-  if (!state.user) return;
-
-  const [bookingsResult, settlementsResult] =
-    await Promise.all([
-      db
-        .from('bookings')
-        .select('*')
-        .eq('user_id', state.user.id)
-        .order('created_at', { ascending: false }),
-
-      db
-        .from('settlements')
-        .select('*')
-        .eq('user_id', state.user.id)
-        .order('settled_at', { ascending: false })
-    ]);
-
-  if (bookingsResult.error) {
-    console.error(bookingsResult.error);
-  } else {
-    state.bookings = bookingsResult.data || [];
+// Alle Zeilen abrufen, auch bei mehr als 1000 Buchungen.
+async function readAll(table, order, userId) {
+  const size = 500;
+  const rows = [];
+  for (let start = 0; ; start += size) {
+    let query = db.from(table).select('*');
+    if (userId != null) query = query.eq('user_id', userId);
+    const { data, error } = await query.order(order, { ascending: false })
+      .order('id', { ascending: false }).range(start, start + size - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if ((data || []).length < size) return rows;
   }
+}
 
-  if (settlementsResult.error) {
-    console.error(settlementsResult.error);
-  } else {
-    state.settlements = settlementsResult.data || [];
+async function loadUserAccount() {
+  if (!state.user || !online) return;
+  const id = state.user.id;
+  try {
+    const [bookings, settlements, corrections] = await Promise.all([
+      readAll('bookings', 'created_at', id),
+      readAll('settlements', 'settled_at', id),
+      readAll('account_corrections', 'created_at', id)
+    ]);
+    if (state.user?.id !== id) return;
+    Object.assign(state, { bookings, settlements, corrections });
+    state.userAccountReady = true;
+  } catch (error) {
+    console.error(error);
+    state.userAccountReady = false;
   }
 }
 
 async function loadAdminData() {
-  const [bookingsResult, settlementsResult] =
-    await Promise.all([
-      db
-        .from('bookings')
-        .select('*')
-        .order('created_at', { ascending: false }),
-
-      db
-        .from('settlements')
-        .select('*')
-        .order('settled_at', { ascending: false })
+  state.adminDataReady = false;
+  try {
+    const [adminBookings, adminSettlements, adminCorrections] = await Promise.all([
+      readAll('bookings', 'created_at'),
+      readAll('settlements', 'settled_at'),
+      readAll('account_corrections', 'created_at')
     ]);
-
-  if (bookingsResult.error) {
-    console.error(bookingsResult.error);
-  } else {
-    state.adminBookings = bookingsResult.data || [];
-  }
-
-  if (settlementsResult.error) {
-    console.error(settlementsResult.error);
-  } else {
-    state.adminSettlements = settlementsResult.data || [];
+    Object.assign(state, { adminBookings, adminSettlements, adminCorrections });
+    state.adminDataReady = true;
+  } catch (error) {
+    console.error(error);
   }
 }
 
@@ -274,28 +270,30 @@ function paymentTotal(payments) {
   );
 }
 
+function correctionTotal(rows) {
+  return (rows || []).reduce((sum, row) => sum + Number(row.delta), 0);
+}
+
+function netBalance(bookings, payments, corrections) {
+  return Math.round((bookingTotal(bookings) - paymentTotal(payments) +
+    correctionTotal(corrections)) * 100) / 100;
+}
+
 function userBalance() {
-  return (
-    bookingTotal(state.bookings) -
-      paymentTotal(state.settlements)
-  );
+  return netBalance(state.bookings, state.settlements, state.corrections);
 }
 
 function adminBalance(userId) {
-  const bookings = state.adminBookings.filter(
-    booking =>
-      String(booking.user_id) === String(userId)
-  );
+  const belongs = row => String(row.user_id) === String(userId);
+  return netBalance(state.adminBookings.filter(belongs),
+    state.adminSettlements.filter(belongs),
+    state.adminCorrections.filter(belongs));
+}
 
-  const payments = state.adminSettlements.filter(
-    payment =>
-      String(payment.user_id) === String(userId)
-  );
-
-  return (
-    bookingTotal(bookings) -
-      paymentTotal(payments)
-  );
+function balanceLabel(balance) {
+  if (balance < 0) return euro(Math.abs(balance)) + ' Guthaben';
+  if (balance > 0) return euro(balance) + ' offen';
+  return '0,00 € · Ausgeglichen';
 }
 
 /* =========================
@@ -491,6 +489,8 @@ function backToUsers() {
   state.user = null;
   state.bookings = [];
   state.settlements = [];
+  state.corrections = [];
+  state.userAccountReady = false;
   modal = null;
 
   render();
@@ -590,6 +590,16 @@ function accountApp() {
     `)
     .join('');
 
+  const correctionRows = state.corrections.map(row => `
+    <div class="payment-row">
+      <div>
+        <strong>Kontokorrektur</strong>
+        <small>${formatDate(row.created_at)} · Neuer Stand: ${esc(balanceLabel(Number(row.new_balance)))}</small>
+      </div>
+      <strong>${Number(row.delta) >= 0 ? '+' : '−'} ${euro(Math.abs(row.delta))}</strong>
+    </div>
+  `).join('');
+
   const drinksView = `
     <section class="app-content">
 
@@ -638,6 +648,8 @@ function accountApp() {
       </div>
 
       <h2>Dein Konto</h2>
+      ${online && !state.userAccountReady ? '<p class="muted">Kontostand konnte nicht geladen werden. Bitte erneut öffnen.</p>' : ''}
+      ${online && !state.userAccountReady ? '<div hidden>' : ''}
 
      <div class="balance-card ${total < 0 ? 'credit' : ''}">
   <small>
@@ -679,6 +691,7 @@ function accountApp() {
       `
 }
 
+      ${online && !state.userAccountReady ? '</div>' : ''}
       <div class="account-actions">
         ${
           state.pinSet
@@ -699,6 +712,7 @@ function accountApp() {
         }
       </div>
 
+      ${online && !state.userAccountReady ? '<div hidden>' : ''}
       <h3>Buchungen</h3>
 
       <div class="booking-list">
@@ -708,7 +722,8 @@ function accountApp() {
         }
       </div>
 
-      ${
+      ${correctionRows ? `<h3>Kontokorrekturen</h3><div class="payment-list">${correctionRows}</div>` : ''}
+      ${ 
         paymentRows
           ? `
             <h3>Zahlungen</h3>
@@ -718,6 +733,7 @@ function accountApp() {
           `
           : ''
       }
+      ${online && !state.userAccountReady ? '</div>' : ''}
 
     </section>
   `;
@@ -974,6 +990,10 @@ async function submitPin() {
 }
 
 function closeModal() {
+  if (adminDialogResolve) {
+    finishAdminDialog(false);
+    return;
+  }
   modal = null;
   window.__pinCallback = null;
   render();
@@ -1143,7 +1163,7 @@ async function checkAdminPin() {
 
   state.admin = true;
   state.screen = 'admin';
-  state.adminTab = 'accounts';
+  state.adminTab = 'menu';
 
   await Promise.all([
     loadUsers(),
@@ -1164,78 +1184,62 @@ function leaveAdmin() {
    ADMIN HAUPTBEREICH
 ========================= */
 
+const ADMIN_SECTIONS = [
+  ['payments', 'Zahlungen', '€'],
+  ['drinks', 'Getränke', '🥤'],
+  ['users', 'Benutzer', '👥'],
+  ['settings', 'Einstellungen', '⚙']
+];
+
 function adminScreen() {
+  const isMenu = state.adminTab === 'menu';
+  const section = ADMIN_SECTIONS.find(item => item[0] === state.adminTab);
+  const title = isMenu ? 'Admin-Bereich' : section?.[1] || 'Admin-Bereich';
+  const menu = ADMIN_SECTIONS.map(([id, label, icon]) => `
+    <button class="person-card admin-menu-card" onclick="setAdminTab('${id}')">
+      <span class="person-initials admin-menu-icon" aria-hidden="true">${icon}</span>
+      <span class="person-name">${label}</span>
+    </button>
+  `).join('');
   return `
     <section class="admin-page">
-
       <div class="app-topline">
-        <button
-          class="back-button"
-          onclick="leaveAdmin()"
-        >
-          ← Zurück
-        </button>
-
+        <button class="back-button" onclick="${isMenu ? 'leaveAdmin()' : "setAdminTab('menu')"}">← ${isMenu ? 'Startseite' : 'Admin-Menü'}</button>
         <strong>Admin</strong>
       </div>
-
-      <div class="admin-tabs">
-
-        <button
-          class="${state.adminTab === 'accounts' ? 'active' : ''}"
-          onclick="setAdminTab('accounts')"
-        >
-          Konten
-        </button>
-
-        <button
-          class="${state.adminTab === 'payments' ? 'active' : ''}"
-          onclick="setAdminTab('payments')"
-        >
-          Zahlungen
-        </button>
-
-        <button
-          class="${state.adminTab === 'drinks' ? 'active' : ''}"
-          onclick="setAdminTab('drinks')"
-        >
-          Getränke
-        </button>
-
-        <button
-          class="${state.adminTab === 'users' ? 'active' : ''}"
-          onclick="setAdminTab('users')"
-        >
-          Benutzer
-        </button>
-
-        <button
-          class="${state.adminTab === 'settings' ? 'active' : ''}"
-          onclick="setAdminTab('settings')"
-        >
-          Einstellungen
-        </button>
-
+      <div class="section-heading">
+        <h1>${title}</h1>
+        <div class="yellow-line"></div>
       </div>
-
-      ${adminTabContent()}
-
+      ${isMenu
+        ? `<div class="person-grid admin-menu-grid">${menu}</div>`
+        : !state.adminDataReady && ['payments','users'].includes(state.adminTab)
+          ? '<div class="settings-card"><p>Kontodaten konnten nicht geladen werden.</p><button class="primary-button" onclick="reloadAdminAccounts()">Erneut laden</button></div>'
+          : adminTabContent()}
     </section>
   `;
 }
 
+async function reloadAdminAccounts() {
+  await loadAdminData();
+  render();
+}
+
 function setAdminTab(tab) {
+  if (!state.admin) return;
   state.adminTab = tab;
   render();
 }
 
 function adminTabContent() {
-  if (state.adminTab === 'accounts') {
-    return adminAccounts();
-  }
-
   if (state.adminTab === 'payments') {
-    return adminPayments();
+    return `
+      ${adminAccounts()}
+      <details class="admin-payment-history">
+        <summary>Zahlungsverlauf ansehen</summary>
+        <div class="admin-history-content">${adminPayments()}</div>
+      </details>
+    `;
   }
 
   if (state.adminTab === 'drinks') {
@@ -1351,7 +1355,7 @@ function openPayment(userId) {
   modal = `
     <div class="modal-wrap">
 
-      <div class="modal">
+      <div class="modal admin-modal">
 
         <h3>Zahlung erfassen</h3>
 
@@ -1611,9 +1615,18 @@ function adminDrinks() {
 
           <button
             onclick="editDrink('${drink.id}')"
-            title="Bearbeiten"
+            title="Getränk bearbeiten"
+            aria-label="Getränk bearbeiten"
           >
             ✏️
+          </button>
+
+          <button
+            class="drink-price-button"
+            onclick="openDrinkPrice('${drink.id}')"
+            title="Preis ändern"
+          >
+            € Preis
           </button>
 
           <button
@@ -1646,14 +1659,54 @@ function adminDrinks() {
   `;
 }
 
+function openAdminDialog(message, initial, confirmation) {
+  return new Promise(resolve => {
+    adminDialogResolve = { resolve, confirmation };
+    modal = `
+      <div class="modal-wrap">
+        <div class="modal admin-modal" role="dialog" aria-modal="true" aria-labelledby="adminDialogTitle">
+          <h3 id="adminDialogTitle">${esc(message)}</h3>
+          ${confirmation ? '' : `<input id="adminDialogValue" class="admin-input" value="${esc(initial)}"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();finishAdminDialog(true)}">`}
+          <div class="modal-actions">
+            <button class="secondary" onclick="finishAdminDialog(false)">Abbrechen</button>
+            <button onclick="finishAdminDialog(true)">${confirmation ? 'Bestätigen' : 'Weiter'}</button>
+          </div>
+        </div>
+      </div>`;
+    render();
+    document.querySelector('#adminDialogValue')?.focus();
+  });
+}
+
+function adminPrompt(message, initial = '') {
+  return openAdminDialog(message, initial, false);
+}
+
+function adminConfirm(message) {
+  return openAdminDialog(message, '', true);
+}
+
+function finishAdminDialog(accepted) {
+  if (!adminDialogResolve) return;
+  const { resolve, confirmation } = adminDialogResolve;
+  const value = confirmation ? accepted : accepted
+    ? document.querySelector('#adminDialogValue')?.value ?? ''
+    : null;
+  adminDialogResolve = null;
+  modal = null;
+  render();
+  resolve(value);
+}
+
 async function addDrink() {
-  const name = prompt(
+  const name = await adminPrompt(
     'Name des Getränks:'
   );
 
   if (!name?.trim()) return;
 
-  const priceText = prompt(
+  const priceText = await adminPrompt(
     'Preis, z. B. 1,00:'
   );
 
@@ -1669,8 +1722,8 @@ async function addDrink() {
   }
 
   const icon =
-    prompt('Emoji:', '🥤') || '🥤';
-  const imageUrl = prompt(
+    await adminPrompt('Emoji:', '🥤') || '🥤';
+  const imageUrl = await adminPrompt(
   'Bild-URL (optional):',
   ''
 );
@@ -1699,6 +1752,70 @@ if (imageUrl === null) return;
   showToast('Getränk angelegt');
 }
 
+function openDrinkPrice(id) {
+  if (!state.admin) return;
+  const drink = state.drinks.find(item => String(item.id) === String(id));
+  if (!drink) return;
+  modal = `
+    <div class="modal-wrap">
+      <div class="modal admin-modal price-modal" role="dialog" aria-modal="true" aria-labelledby="priceTitle">
+        <h3 id="priceTitle">Preis ändern</h3>
+        <div class="yellow-line"></div>
+        <p>${esc(drink.name)}</p>
+        <div class="payment-open">Aktueller Preis: <strong>${euro(drink.price)}</strong></div>
+        <label class="field-label" for="drinkPriceAmount">Neuer Preis (€)</label>
+        <input id="drinkPriceAmount" class="admin-input" type="text" inputmode="decimal"
+          autocomplete="off" value="${Number(drink.price).toFixed(2).replace('.', ',')}"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();saveDrinkPrice('${drink.id}')}">
+        <p id="drinkPriceError" class="price-error" role="alert"></p>
+        <div class="modal-actions">
+          <button id="drinkPriceCancel" class="secondary" onclick="closeModal()">Abbrechen</button>
+          <button id="drinkPriceSave" onclick="saveDrinkPrice('${drink.id}')">Speichern</button>
+        </div>
+      </div>
+    </div>`;
+  render();
+  const field = document.querySelector('#drinkPriceAmount');
+  field?.focus();
+  field?.select();
+}
+
+async function saveDrinkPrice(id) {
+  if (!state.admin) return;
+  const drink = state.drinks.find(item => String(item.id) === String(id));
+  const button = document.querySelector('#drinkPriceSave');
+  const cancel = document.querySelector('#drinkPriceCancel');
+  const errorEl = document.querySelector('#drinkPriceError');
+  if (!drink || !button || !errorEl || button.disabled) return;
+  const cents = parseAmountCents(document.querySelector('#drinkPriceAmount')?.value || '');
+  if (cents === null) {
+    errorEl.textContent = 'Bitte einen gültigen Preis (0,00 € oder mehr) mit höchstens zwei Nachkommastellen eingeben.';
+    return;
+  }
+  const input = document.querySelector('#drinkPriceAmount');
+  button.disabled = true;
+  if (cancel) cancel.disabled = true;
+  if (input) input.disabled = true;
+  errorEl.textContent = '';
+  try {
+    const { data, error } = await db.from('drinks').update({ price: cents / 100 }).eq('id', id)
+      .select('id,price').maybeSingle();
+    if (error || !data || Math.round(Number(data.price) * 100) !== cents) {
+      throw error || new Error('Preisänderung nicht bestätigt');
+    }
+    drink.price = Number(data.price);
+    modal = null;
+    await loadDrinks();
+    showToast('Preis gespeichert');
+  } catch (error) {
+    console.error(error);
+    errorEl.textContent = 'Preis konnte nicht gespeichert werden. Bitte erneut versuchen.';
+    button.disabled = false;
+    if (cancel) cancel.disabled = false;
+    if (input) input.disabled = false;
+  }
+}
+
 async function editDrink(id) {
   const drink = state.drinks.find(
     item =>
@@ -1707,35 +1824,19 @@ async function editDrink(id) {
 
   if (!drink) return;
 
-  const name = prompt(
+  const name = await adminPrompt(
     'Getränkename:',
     drink.name
   );
 
   if (!name?.trim()) return;
 
-  const priceText = prompt(
-    'Preis:',
-    String(drink.price).replace('.', ',')
-  );
-
-  if (!priceText) return;
-
-  const price = Number(
-    priceText.replace(',', '.')
-  );
-
-  if (!Number.isFinite(price)) {
-    showToast('Ungültiger Preis');
-    return;
-  }
-
   const icon =
-    prompt(
+    await adminPrompt(
       'Emoji:',
       drink.icon || '🥤'
     ) || '🥤';
-  const imageUrl = prompt(
+  const imageUrl = await adminPrompt(
   'Bild-URL (optional):',
   drink.image_url || ''
 );
@@ -1745,7 +1846,6 @@ if (imageUrl === null) return;
     .from('drinks')
     .update({
   name: name.trim(),
-  price,
   icon,
   image_url: imageUrl.trim() || null
 })
@@ -1769,7 +1869,7 @@ async function deleteDrink(id) {
 
   if (!drink) return;
 
-  const confirmed = confirm(
+  const confirmed = await adminConfirm(
     `${drink.name} wirklich löschen?\n\n` +
     `Frühere Buchungen bleiben in der Historie erhalten.`
   );
@@ -1799,7 +1899,7 @@ async function deleteDrink(id) {
 function adminUsers() {
   const rows = state.users
     .map(user => `
-      <div class="admin-row">
+      <div class="admin-row admin-user-row">
 
         <div>
           <strong>
@@ -1813,9 +1913,13 @@ function adminUsers() {
                 : 'Keine PIN'
             }
           </small>
+          <small class="admin-user-balance">${esc(balanceLabel(adminBalance(user.id)))}</small>
         </div>
 
         <div class="admin-row-actions">
+          <button class="balance-edit-button" onclick="openBalanceCorrection('${user.id}')">
+            € <span>Kontostand ändern</span>
+          </button>
 
           <button
             onclick="renameUser('${user.id}')"
@@ -1861,8 +1965,95 @@ function adminUsers() {
   `;
 }
 
+function openBalanceCorrection(userId) {
+  if (!state.admin || !state.adminDataReady) return;
+  const user = state.users.find(item => String(item.id) === String(userId));
+  if (!user) return;
+  const current = adminBalance(userId);
+  modal = `
+    <div class="modal-wrap">
+      <div class="modal admin-modal balance-modal" role="dialog" aria-modal="true" aria-labelledby="balanceTitle">
+        <h3 id="balanceTitle">Kontostand ändern</h3>
+        <div class="yellow-line"></div>
+        <p>${esc(user.name)}</p>
+        <div class="payment-open">Aktuell: <strong>${esc(balanceLabel(current))}</strong></div>
+        <div class="field-label">Art des Kontostands</div>
+        <div class="balance-options">
+          <label class="balance-option">
+            <input type="radio" name="balanceKind" value="open" ${current >= 0 ? 'checked' : ''}>
+            <span>€</span><strong>Offener Betrag</strong>
+          </label>
+          <label class="balance-option">
+            <input type="radio" name="balanceKind" value="credit" ${current < 0 ? 'checked' : ''}>
+            <span>+</span><strong>Guthaben</strong>
+          </label>
+        </div>
+        <label class="field-label" for="balanceAmount">Neuer Kontostand (€)</label>
+        <input id="balanceAmount" class="admin-input" type="text" inputmode="decimal"
+          value="${Math.abs(current).toFixed(2).replace('.', ',')}">
+        <label class="field-label" for="balancePin">Admin-PIN bestätigen</label>
+        <input id="balancePin" class="admin-input" type="password" inputmode="numeric" autocomplete="off">
+        <p class="balance-help">Die Differenz wird als Kontokorrektur gespeichert, nicht als Zahlung.</p>
+        <p id="balanceError" class="balance-error" role="alert"></p>
+        <div class="modal-actions">
+          <button id="balanceCancel" class="secondary" onclick="closeModal()">Abbrechen</button>
+          <button id="balanceSave" onclick="saveBalanceCorrection('${user.id}')">Speichern</button>
+        </div>
+      </div>
+    </div>`;
+  render();
+}
+
+function parseAmountCents(input) {
+  const str = String(input).trim();
+  if (!/^\d{1,8}(?:[.,]\d{1,2})?$/.test(str)) return null;
+  const [whole, fraction = ''] = str.replace(',', '.').split('.');
+  return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+}
+
+async function saveBalanceCorrection(userId) {
+  if (!state.admin) return;
+  const button = document.querySelector('#balanceSave');
+  const errorEl = document.querySelector('#balanceError');
+  if (!button || button.disabled) return;
+  const cents = parseAmountCents(document.querySelector('#balanceAmount')?.value || '');
+  const kind = document.querySelector('input[name="balanceKind"]:checked')?.value;
+  const pin = document.querySelector('#balancePin')?.value || '';
+  if (cents === null || !kind) {
+    errorEl.textContent = 'Bitte einen gültigen Betrag mit höchstens zwei Nachkommastellen eingeben.';
+    return;
+  }
+  if (!pin) {
+    errorEl.textContent = 'Bitte die Admin-PIN eingeben.';
+    return;
+  }
+  button.disabled = true;
+  const cancel = document.querySelector('#balanceCancel');
+  if (cancel) cancel.disabled = true;
+  errorEl.textContent = '';
+  try {
+    const { error } = await db.rpc('set_account_balance', {
+      p_user_id: userId,
+      p_target: (kind === 'credit' ? -cents : cents) / 100,
+      p_pin: pin
+    });
+    if (error) throw error;
+    modal = null;
+    await loadAdminData();
+    if (state.user?.id === userId) await loadUserAccount();
+    showToast(state.adminDataReady ? 'Kontostand gespeichert' : 'Gespeichert – Kontodaten bitte neu laden');
+  } catch (error) {
+    console.error(error);
+    errorEl.textContent = error?.code === '42501'
+      ? 'Admin-PIN falsch oder keine Berechtigung.'
+      : 'Kontostand konnte nicht gespeichert werden. Bitte erneut versuchen.';
+    button.disabled = false;
+    if (cancel) cancel.disabled = false;
+  }
+}
+
 async function addUser() {
-  const name = prompt(
+  const name = await adminPrompt(
     'Name des neuen Benutzers:'
   );
 
@@ -1893,7 +2084,7 @@ async function renameUser(id) {
 
   if (!user) return;
 
-  const name = prompt(
+  const name = await adminPrompt(
     'Name ändern:',
     user.name
   );
@@ -1920,7 +2111,7 @@ async function renameUser(id) {
 
 async function resetUserPin(id) {
   if (
-    !confirm(
+    !await adminConfirm(
       'PIN dieses Benutzers wirklich entfernen?'
     )
   ) {
@@ -1951,39 +2142,20 @@ async function deleteUser(id) {
 
   if (!user) return;
 
-  // Aktuellen Kontostand direkt aus der Datenbank prüfen
-  const [bookingsResult, settlementsResult] =
-    await Promise.all([
-      db
-        .from('bookings')
-        .select('price, cancelled_at')
-        .eq('user_id', id),
-
-      db
-        .from('settlements')
-        .select('total')
-        .eq('user_id', id)
+  // Kontostand inklusive Kontokorrekturen direkt aus der Datenbank.
+  let balance;
+  try {
+    const [bookings, payments, corrections] = await Promise.all([
+      readAll('bookings', 'created_at', id),
+      readAll('settlements', 'settled_at', id),
+      readAll('account_corrections', 'created_at', id)
     ]);
-
-  if (bookingsResult.error || settlementsResult.error) {
-    console.error(
-      bookingsResult.error ||
-      settlementsResult.error
-    );
-
+    balance = netBalance(bookings, payments, corrections);
+  } catch (error) {
+    console.error(error);
     showToast('Kontostand konnte nicht geprüft werden');
     return;
   }
-
-  const booked = bookingTotal(
-    bookingsResult.data || []
-  );
-
-  const paid = paymentTotal(
-    settlementsResult.data || []
-  );
-
-  const balance = booked - paid;
 
   // Weder Schulden noch Guthaben dürfen vorhanden sein
   if (Math.abs(balance) >= 0.001) {
@@ -2000,7 +2172,7 @@ async function deleteUser(id) {
     return;
   }
 
-  const confirmed = confirm(
+  const confirmed = await adminConfirm(
     `${user.name} wirklich löschen?\n\n` +
     `Der Kontostand beträgt 0,00 €.`
   );
