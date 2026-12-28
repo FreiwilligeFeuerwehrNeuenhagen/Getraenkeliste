@@ -139,6 +139,12 @@ function init() {
   render();
 }
 
+function validAccessPassword(value) {
+  // 6–12 Zeichen, Groß-/Kleinschreibung bleibt erhalten.
+  const length = Array.from(value).length;
+  return length >= 6 && length <= 12 && !/[\s\p{Cc}]/u.test(value);
+}
+
 async function checkAppPin(event) {
   event?.preventDefault();
   if (state.appUnlocked || state.appUnlockPending) return;
@@ -146,9 +152,9 @@ async function checkAppPin(event) {
   const errorEl = document.querySelector('#appLoginError');
   const submit = document.querySelector('#appLoginSubmit');
   if (!field || !errorEl || !submit) return;
-  const pin = field.value.trim();
-  if (!/^\d{6,12}$/.test(pin)) {
-    errorEl.textContent = 'Bitte eine PIN mit 6 bis 12 Ziffern eingeben.';
+  const pin = field.value;
+  if (!validAccessPassword(pin)) {
+    errorEl.textContent = 'Bitte ein Passwort mit 6 bis 12 Zeichen ohne Leerzeichen eingeben.';
     return;
   }
   if (!online) {
@@ -168,7 +174,7 @@ async function checkAppPin(event) {
         ? 'Zu viele Fehlversuche. Bitte warte zwei Minuten.'
         : data === 'not_configured'
           ? 'Der App-Zugang wurde noch nicht eingerichtet. Bitte wende dich an den Admin.'
-          : 'Die PIN ist falsch. Bitte erneut versuchen.';
+          : 'Das Passwort ist falsch. Bitte erneut versuchen.';
       field.value = '';
       return;
     }
@@ -178,7 +184,7 @@ async function checkAppPin(event) {
     field.value = '';
     render();
   } catch (error) {
-    console.error('App-Anmeldung fehlgeschlagen', error);
+    console.error('App-Anmeldung fehlgeschlagen');
     errorEl.textContent = 'Anmeldung nicht möglich. Bitte versuche es später erneut.';
   } finally {
     state.appUnlockPending = false;
@@ -231,9 +237,9 @@ function appLoginScreen() {
           <div class="yellow-line"></div>
         </div>
         <form onsubmit="checkAppPin(event)">
-          <label for="appPin" class="field-label">Zugangs-PIN</label>
-          <input id="appPin" class="pin-input" type="password" inputmode="numeric"
-                 maxlength="12" autocomplete="off" placeholder="••••••" required>
+          <label for="appPin" class="field-label">Passwort</label>
+          <input id="appPin" class="pin-input" type="password" inputmode="text"
+                 autocapitalize="off" spellcheck="false" autocomplete="current-password" placeholder="••••••" required>
           <p id="appLoginError" role="alert" class="app-login-error"></p>
           <button id="appLoginSubmit" class="primary-button" type="submit">Anmelden</button>
         </form>
@@ -2328,23 +2334,23 @@ function adminSettings() {
     </div>
 
     <div class="settings-card app-pin-settings">
-      <h3>Zugangs-PIN ändern</h3>
+      <h3>Zugangspasswort ändern</h3>
 
       <form onsubmit="saveAppAccessPin(event)" autocomplete="off">
-        <label class="field-label" for="newAppPin">Neuer Zugangs-PIN (6–12 Ziffern)</label>
+        <label class="field-label" for="newAppPin">Neues Passwort (6–12 Zeichen)</label>
         <input id="newAppPin" class="admin-input pin-input app-pin-setting-input"
-          type="password" inputmode="numeric" maxlength="12" autocomplete="new-password" required>
+          type="password" inputmode="text" autocapitalize="off" spellcheck="false" autocomplete="new-password" required>
 
-        <label class="field-label" for="repeatAppPin">Neuen Zugangs-PIN wiederholen</label>
+        <label class="field-label" for="repeatAppPin">Neues Passwort wiederholen</label>
         <input id="repeatAppPin" class="admin-input pin-input app-pin-setting-input"
-          type="password" inputmode="numeric" maxlength="12" autocomplete="new-password" required>
+          type="password" inputmode="text" autocapitalize="off" spellcheck="false" autocomplete="new-password" required>
 
         <label class="field-label" for="confirmAdminPin">Admin-PIN bestätigen</label>
         <input id="confirmAdminPin" class="admin-input pin-input app-pin-setting-input"
           type="password" inputmode="numeric" maxlength="12" autocomplete="off" required>
 
         <p id="appPinChangeError" class="app-pin-change-error" role="alert"></p>
-        <button id="saveAppPinSubmit" type="submit" class="primary-button">Zugangs-PIN speichern</button>
+        <button id="saveAppPinSubmit" type="submit" class="primary-button">Passwort speichern</button>
       </form>
     </div>
   `;
@@ -2363,12 +2369,12 @@ async function saveAppAccessPin(event) {
   const repeatedPin = repeatField.value;
   const adminPin = adminField.value;
 
-  if (!/^\d{6,12}$/.test(newPin)) {
-    message.textContent = 'Der neue Zugangs-PIN muss 6 bis 12 Ziffern enthalten.';
+  if (!validAccessPassword(newPin)) {
+    message.textContent = 'Das neue Passwort muss 6 bis 12 Zeichen ohne Leerzeichen enthalten.';
     return;
   }
   if (newPin !== repeatedPin) {
-    message.textContent = 'Die neuen PINs stimmen nicht überein.';
+    message.textContent = 'Die neuen Passwörter stimmen nicht überein.';
     return;
   }
   if (!adminPin) {
@@ -2376,7 +2382,7 @@ async function saveAppAccessPin(event) {
     return;
   }
   if (newPin === adminPin) {
-    message.textContent = 'Bitte einen anderen PIN als die Admin-PIN wählen.';
+    message.textContent = 'Bitte ein anderes Passwort als die Admin-PIN wählen.';
     return;
   }
 
@@ -2393,19 +2399,19 @@ async function saveAppAccessPin(event) {
       message.textContent = data === 'wrong_admin'
         ? 'Die Admin-PIN ist falsch.'
         : data === 'invalid_pin'
-          ? 'Bitte einen gültigen, von der Admin-PIN verschiedenen Zugangs-PIN wählen.'
-          : 'Zugangs-PIN konnte nicht gespeichert werden.';
+          ? 'Bitte ein gültiges, von der Admin-PIN verschiedenes Passwort wählen.'
+          : 'Passwort konnte nicht gespeichert werden.';
       adminField.value = '';
       return;
     }
     newField.value = repeatField.value = adminField.value = '';
-    showToast('Zugangs-PIN geändert');
+    showToast('Passwort geändert');
   } catch {
-    message.textContent = 'Zugangs-PIN konnte nicht gespeichert werden. Bitte erneut versuchen.';
+    message.textContent = 'Passwort konnte nicht gespeichert werden. Bitte erneut versuchen.';
     adminField.value = '';
   } finally {
     button.disabled = false;
-    button.textContent = 'Zugangs-PIN speichern';
+    button.textContent = 'Passwort speichern';
     newField.disabled = repeatField.disabled = adminField.disabled = false;
   }
 }
