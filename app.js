@@ -888,18 +888,47 @@ function setTab(tab) {
 ========================= */
 
 function openPaypal() {
+  if (!state.appUnlocked || state.screen !== 'app' || !state.user) return;
   const url = String(state.paypalUrl || '').trim();
-
   if (!url) {
     showToast('PayPal-Link ist noch nicht eingerichtet');
     return;
   }
+  if (!/^https?:\/\//i.test(url)) {
+    showToast('PayPal-Link ist ungültig');
+    return;
+  }
 
-  window.open(
-    url,
-    '_blank',
-    'noopener,noreferrer'
-  );
+  modal = `
+    <div class="modal-wrap">
+      <div class="modal paypal-hint" role="dialog" aria-modal="true" aria-labelledby="paypalHintTitle">
+        <h3 id="paypalHintTitle">Hinweis zur PayPal-Zahlung</h3>
+        <p>Bitte gib bei PayPal deinen vollständigen Namen als Verwendungszweck (Notiz zur Zahlung) an, damit wir deine Zahlung zuordnen können.</p>
+        <div class="paypal-reference">
+          <small>Dein Verwendungszweck</small>
+          <strong>${esc(state.user.name)}</strong>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="secondary" onclick="closeModal()">Abbrechen</button>
+          <button type="button" onclick="continuePaypal()">Weiter zu PayPal</button>
+        </div>
+      </div>
+    </div>
+  `;
+  render();
+}
+
+function continuePaypal() {
+  if (!state.appUnlocked || state.screen !== 'app' || !state.user ||
+      !modal || !modal.includes('paypal-hint')) return;
+  const url = String(state.paypalUrl || '').trim();
+  if (!/^https?:\/\//i.test(url)) {
+    closeModal();
+    showToast('PayPal-Link ist ungültig oder nicht eingerichtet');
+    return;
+  }
+  closeModal();
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 /* =========================
