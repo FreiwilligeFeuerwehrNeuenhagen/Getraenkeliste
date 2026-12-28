@@ -571,3 +571,111 @@ h3{
   display: block;
   margin: 0 auto 8px;
 }
+
+/* ADMIN – bestehendes Schwarz-Gelb-Design */
+.admin-page,.admin-login{padding-bottom:30px}
+.admin-page .app-topline{margin-bottom:20px}
+.admin-page .app-topline strong{color:var(--muted);font-size:13px}
+.admin-menu-grid{gap:12px}
+.admin-menu-card{
+  min-height:128px;border-color:var(--yellow);
+  background:var(--surface);transition:background .15s,transform .15s;
+}
+.admin-menu-card .person-name{color:var(--yellow);font-size:16px;white-space:normal}
+.admin-menu-card .admin-menu-icon{font-size:24px;width:54px;height:54px;flex-basis:54px}
+.admin-menu-card:hover,.admin-menu-card:focus-visible{
+  background:var(--yellow);color:#111;outline:2px solid var(--yellow);outline-offset:3px
+}
+.admin-menu-card:hover .person-name,.admin-menu-card:focus-visible .person-name{color:#111}
+.admin-menu-card:hover .admin-menu-icon,.admin-menu-card:focus-visible .admin-menu-icon{border-color:#111;color:#111}
+.admin-menu-card:active{transform:scale(.97)}
+.admin-menu-card:last-child:nth-child(odd){grid-column:1/-1;min-height:110px}
+.admin-page .admin-list{gap:10px}
+.admin-page .admin-summary,.admin-page .settings-card{
+  border:1px solid var(--border);border-radius:14px;background:var(--surface);padding:20px;margin-bottom:16px
+}
+.admin-page .admin-summary{border-left:4px solid var(--yellow)}
+.admin-page .admin-summary small{display:block;color:var(--muted);font-size:13px;margin-bottom:6px}
+.admin-page .admin-summary strong{display:block;color:var(--yellow);font-size:32px;line-height:1.2}
+.admin-page .admin-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px}
+.admin-page .admin-section-head h3{margin:0;color:var(--muted);font-size:14px}
+.admin-page .admin-row,.admin-page .admin-account-card,.admin-page .admin-payment-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:15px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px
+}
+.admin-page .admin-row>div:first-child,.admin-page .admin-account-card>div:first-child,.admin-page .admin-payment-row>div:first-child{
+  min-width:0;flex:1;overflow-wrap:anywhere
+}
+.admin-page .admin-row strong,.admin-page .admin-account-card strong,.admin-page .admin-payment-row strong{display:block;line-height:1.4}
+.admin-page .admin-row small,.admin-page .admin-account-card small,.admin-page .admin-payment-row small{
+  display:block;color:var(--muted);font-size:12px;line-height:1.4;margin-top:4px
+}
+.admin-page .admin-row .admin-user-balance{color:var(--yellow);font-weight:700}
+.admin-page .admin-account-right{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0}
+.admin-page .admin-account-right>strong,.admin-page .admin-payment-row>strong{color:var(--yellow);font-size:17px;white-space:nowrap}
+.admin-page .credit-label{font-size:12px;color:var(--green);font-weight:700}
+.admin-page .admin-row-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:7px;max-width:184px}
+.admin-page .admin-user-row{flex-wrap:wrap}
+.admin-page .admin-user-row>div:first-child{min-width:125px}
+.admin-page .admin-user-row .admin-row-actions{width:184px}
+.admin-page .admin-row-actions button,.admin-page .admin-account-right button,.admin-page .admin-section-head button,
+.admin-page .primary-button,.admin-login .primary-button{
+  min-height:44px;padding:10px 13px;border:1px solid var(--yellow);border-radius:9px;
+  background:var(--yellow);color:#111;font-weight:800
+}
+.admin-page .admin-row-actions button{min-width:44px;padding:8px}
+.admin-page .admin-row-actions .balance-edit-button{width:100%;font-size:13px}
+.admin-page .admin-row-actions button[title*="löschen"]{color:var(--danger);border-color:#743b3b;background:var(--surface-2)}
+.admin-page .primary-button,.admin-login .primary-button{display:block;width:100%;margin-top:12px}
+.admin-page button:focus-visible,.admin-login button:focus-visible,.admin-modal button:focus-visible{
+  outline:2px solid var(--yellow);outline-offset:3px
+}
+.admin-page .settings-card h3{margin:0 0 12px;color:var(--yellow)}
+.admin-page .field-label,.admin-modal .field-label{display:block;margin:14px 0 7px;font-size:13px;font-weight:700;color:var(--yellow)}
+.admin-page .admin-input,.admin-modal .admin-input{border-color:var(--border)}
+.admin-login .pin-input{margin-bottom:7px}
+.admin-modal{max-height:calc(100dvh - 36px);overflow-y:auto}
+.admin-modal .payment-open{
+  padding:13px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);color:var(--muted);
+  display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:13px
+}
+.admin-modal .payment-open strong{color:var(--yellow)}
+.admin-modal .modal-actions .secondary{color:var(--yellow);border-color:var(--border)}
+.balance-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.balance-option{
+  position:relative;min-height:96px;padding:10px 6px;border:1px solid var(--yellow);border-radius:11px;
+  color:var(--yellow);background:var(--surface);cursor:pointer;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:8px;text-align:center
+}
+.balance-option input{position:absolute;opacity:0;width:1px;height:1px}
+.balance-option span{font-size:29px;font-weight:900;line-height:1}
+.balance-option strong{font-size:13px}
+.balance-option:has(input:checked){color:#111;background:var(--yellow)}
+.balance-option:has(input:focus-visible){outline:2px solid var(--yellow);outline-offset:3px}
+.balance-modal .balance-help{font-size:12px;margin-bottom:4px}
+.balance-modal .balance-error{color:var(--danger);font-size:13px;margin:8px 0 0}
+.balance-modal .balance-error:empty{display:none}
+.balance-modal button:disabled{opacity:.55;cursor:wait}
+@media(max-width:360px){
+  .admin-page .admin-user-row .admin-row-actions{width:100%;max-width:none;justify-content:flex-start}
+  .admin-page .admin-user-row .balance-edit-button{width:auto;flex:1}
+  .admin-menu-card .person-name{font-size:14px}
+}
+
+/* Zahlungsübersicht und direkte Preisänderung */
+.admin-page .admin-payment-history{
+  margin-top:20px;border:1px solid var(--border);border-radius:12px;background:var(--surface);
+}
+.admin-page .admin-payment-history summary{
+  padding:15px 14px;cursor:pointer;color:var(--yellow);font-weight:750;
+}
+.admin-page .admin-payment-history summary:focus-visible{
+  outline:2px solid var(--yellow);outline-offset:3px;border-radius:10px;
+}
+.admin-page .admin-history-content{padding:0 12px 12px}
+.admin-page .admin-history-content .admin-summary{margin:0 0 12px;padding:14px}
+.admin-page .admin-history-content .admin-summary strong{font-size:25px}
+.admin-page .admin-row-actions .drink-price-button{padding:8px 10px;white-space:nowrap;font-size:13px}
+.price-modal .price-error{color:var(--danger);font-size:13px;margin:8px 0 0}
+.price-modal .price-error:empty{display:none}
+.price-modal button:disabled{opacity:.55;cursor:wait}
