@@ -32,6 +32,12 @@ let state = {
   tab: 'drinks',
   adminTab: 'menu',
   cashbook: null,
+  fridge: null,
+  fridgeBusy: false,
+  fridgeError: '',
+  fridgeView: 'stock',
+  fridgeHistoryLimit: 25,
+  fridgeGeneration: 0,
   cashbookToken: null,
   cashbookError: '',
   cashbookBusy: false,
@@ -205,6 +211,7 @@ async function checkAppPin(event) {
 }
 
 function lockApp() {
+  clearFridge();
   endCashbookSession();
   clearCashbook();
   state.appUnlocked = false;
@@ -1323,6 +1330,7 @@ async function checkAdminPin() {
 }
 
 function leaveAdmin() {
+  clearFridge();
   endCashbookSession();
   clearCashbook();
   state.adminProfileId = null;
@@ -1339,6 +1347,7 @@ const ADMIN_SECTIONS = [
   ['payments', 'Zahlungen', '€'],
   ['cashbook', 'Kassenbuch', '📒'],
   ['drinks', 'Getränke', '🥤'],
+  ['fridge', 'Kühlschrank', '❄'],
   ['users', 'Benutzer', '👥'],
   ['settings', 'Einstellungen', '⚙']
 ];
@@ -1382,16 +1391,18 @@ async function reloadAdminAccounts() {
 
 function setAdminTab(tab) {
   if (!state.admin) return;
-  if (state.adminTab !== tab) clearCashbook();
+  if (state.adminTab !== tab) {clearCashbook();clearFridge();}
   state.adminTab = tab;
   state.adminProfileId = null;
   state.adminProfileLoading = false;
   render();
   if(tab==='cashbook') return loadCashbook();
+  if(tab==='fridge'){scheduleFridgeRefresh();return loadFridge();}
 }
 
 function adminTabContent() {
   if (state.adminTab === 'cashbook') return adminCashbook();
+  if (state.adminTab === 'fridge') return adminFridge();
   if (state.adminTab === 'payments') {
     return `
       ${adminAccounts()}
@@ -1412,6 +1423,221 @@ function adminTabContent() {
 
   return adminSettings();
 }
+
+/* =========================
+   ADMIN KÜHLSCHRANK
+========================= */
+
+let fridgeTimer=null;
+function clearFridge(){
+  clearTimeout(fridgeTimer);
+  fridgeTimer=null;
+  state.fridge=null;
+  state.fridgeBusy=false;
+  state.fridgeError='';
+  state.fridgeView='stock';
+  state.fridgeHistoryLimit=25;
+  state.fridgeGeneration++;
+  if(modal && modal.includes('fridge-modal'))modal=null;
+}
+
+function fridgeSessionExpired(){
+  endCashbookSession();
+  clearFridge();
+  state.fridgeError='Die Admin-Sitzung ist abgelaufen. Bitte erneut anmelden.';
+  render();
+}
+
+function scheduleFridgeRefresh(){
+  clearTimeout(fridgeTimer);
+  if(!state.admin || state.adminTab!=='fridge' || !state.cashbookToken)return;
+  fridgeTimer=setTimeout(async()=>{
+    if(!modal && !state.fridgeBusy && state.admin && state.adminTab==='fridge')await loadFridge(true);
+    scheduleFridgeRefresh();
+  },20000);
+}
+
+function fridgeStatus(item){
+  if(item.quantity===null || item.quantity===undefined)return ['Noch nicht gezählt','unknown'];
+  const n=Number(item.quantity);
+  if(n<0)return ['Bestand prüfen','empty'];
+  if(n===0)return ['Leer','empty'];
+  if(n<=Number(item.minimum))return ['Nachfüllen','low'];
+  return ['Ausreichend','good'];
+}
+
+function setFridgeView(view){
+  if(!state.admin || state.adminTab!=='fridge' || !['stock','history'].includes(view) || modal)return;
+  state.fridgeView=view;
+  render();
+}
+
+function fridgeTabs(){
+  return `<div class="fridge-tabs" role="group" aria-label="Kühlschrankansicht">
+    <button type="button" class="${state.fridgeView==='stock'?'active':''}" aria-pressed="${state.fridgeView==='stock'}" onclick="setFridgeView('stock')">Bestand</button>
+    <button type="button" class="${state.fridgeView==='history'?'active':''}" aria-pressed="${state.fridgeView==='history'}" onclick="setFridgeView('history')">Auffüllhistorie</button>
+  </div>`;
+}
+
+function formatFridgeDate(value){
+  if(!value)return '';
+  return new Date(value).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr';
+}
+
+function showMoreFridgeHistory(){
+  if(!state.admin || state.adminTab!=='fridge' || state.fridgeView!=='history')return;
+  state.fridgeHistoryLimit+=25;
+  render();
+}
+
+function fridgeHistoryView(data){
+  const history=data.history||[];
+  const rows=history.slice(0,state.fridgeHistoryLimit).map(entry=>`<div class="fridge-card">
+    <div class="fridge-row"><span class="fridge-icon" aria-hidden="true">${esc(entry.icon||'🥤')}</span>
+      <div class="fridge-name"><strong>${esc(entry.name||'Entferntes Getränk')}</strong><small>${esc(formatFridgeDate(entry.created_at))}</small></div>
+      <div class="fridge-count"><strong>+${Number(entry.quantity)} Stück</strong><small class="fridge-status good">Aufgefüllt</small></div>
+    </div>
+  </div>`).join('');
+  return `${fridgeTabs()}
+    ${state.fridgeError?`<p class="muted" role="status">${esc(state.fridgeError)}</p>`:''}
+    <div class="admin-section-head"><h3>Auffüllhistorie</h3><button onclick="loadFridge()">Aktualisieren</button></div>
+    <div class="admin-list">${rows||'<p class="muted">Noch keine Auffüllungen erfasst.</p>'}</div>
+    ${history.length>state.fridgeHistoryLimit?`<button class="primary-button fridge-more" onclick="showMoreFridgeHistory()">Weitere Einträge anzeigen</button>`:''}
+    <p class="muted fridge-note">Hier werden alle gespeicherten Auffüllungen angezeigt, neueste zuerst. Startbestände und Änderungen des Mindestbestands sind keine Auffüllungen.</p>`;
+}
+
+function adminFridge(){
+  const data=state.fridge;
+  if(!data)return `<div class="settings-card">
+    ${state.fridgeBusy?'<p role="status">Kühlschrankbestand wird geladen …</p>':
+      state.cashbookToken?`<p>${esc(state.fridgeError || 'Kühlschrank konnte nicht geladen werden.')}</p><button class="primary-button" onclick="loadFridge()">Erneut laden</button>`:
+      `<p>${esc(state.fridgeError || 'Keine gültige Admin-Sitzung. Bitte erneut anmelden.')}</p><button class="primary-button" onclick="cashbookReLogin()">Erneut anmelden</button>`}
+    </div>`;
+  const items=data.items||[];
+  if(state.fridgeView==='history')return fridgeHistoryView(data);
+  const known=items.filter(x=>x.quantity!==null && x.quantity!==undefined);
+  const low=known.filter(x=>Number(x.quantity)<=Number(x.minimum));
+  const unknown=items.length-known.length;
+  const total=known.reduce((sum,x)=>sum+Math.max(0,Number(x.quantity)),0);
+  const sorted=[...items].sort((a,b)=>{
+    const rank=x=>{const type=fridgeStatus(x)[1];return {empty:0,low:1,unknown:2,good:3}[type];};
+    return rank(a)-rank(b)||String(a.name).localeCompare(String(b.name),'de');
+  });
+  const rows=sorted.map(item=>{
+    const [label,kind]=fridgeStatus(item),counted=kind!=='unknown';
+    const value=counted?`${Number(item.quantity)} Stück`:'–';
+    const id=String(item.id);
+    // IDs werden nicht in HTML-JavaScript eingebettet. Index der geprüften Liste genügt.
+    const index=items.findIndex(x=>String(x.id)===id);
+    return `<div class="fridge-card">
+      <div class="fridge-row"><span class="fridge-icon" aria-hidden="true">${esc(item.icon||'🥤')}</span>
+        <div class="fridge-name"><strong>${esc(item.name)}</strong>${item.active===false?'<small>Inaktiv</small>':''}<small>Mindestbestand: ${Number(item.minimum)} Stück</small><small>${item.last_refill_at?'Zuletzt aufgefüllt: '+esc(formatFridgeDate(item.last_refill_at)):'Noch keine Auffüllung erfasst'}</small></div>
+        <div class="fridge-count"><strong>${value}</strong><small class="fridge-status ${kind}">${label}</small></div></div>
+      <div class="fridge-actions">
+        ${counted?`<button type="button" onclick="openFridgeEdit(${index},'refill')">＋ Auffüllen</button>`:`<button type="button" onclick="openFridgeEdit(${index},'count')">Startbestand eintragen</button>`}
+        <button type="button" class="fridge-secondary" onclick="openFridgeEdit(${index},'minimum')">Mindestbestand</button>
+      </div>
+    </div>`;
+  }).join('');
+  return `${fridgeTabs()}<div class="admin-summary fridge-summary"><small>Erfasster Bestand im Kühlschrank</small><strong>${total} Stück</strong>
+    <div class="fridge-summary-meta"><span class="${low.length?'fridge-status low':''}">${low.length} ${low.length===1?'Sorte nachfüllen / prüfen':'Sorten nachfüllen / prüfen'}</span>
+    ${unknown?`<span>${unknown} noch nicht gezählt</span>`:''}</div></div>
+    ${state.fridgeError?`<p class="muted" role="status">${esc(state.fridgeError)}</p>`:''}
+    <div class="admin-section-head"><h3>Getränkebestand</h3><button onclick="loadFridge()">Aktualisieren</button></div>
+    <div class="admin-list">${rows||'<p class="muted">Noch keine Getränke angelegt.</p>'}</div>
+    <p class="muted fridge-note">Automatischer Abzug pro Buchung: 1 Stück. Bei ungebuchten Entnahmen kann der Stand abweichen. Anzeige aktualisiert sich etwa alle 20 Sekunden.</p>`;
+}
+
+async function loadFridge(silent=false){
+  if(!state.admin || state.adminTab!=='fridge' || !state.cashbookToken || state.fridgeBusy || modal)return;
+  const token=state.cashbookToken,generation=state.fridgeGeneration;
+  state.fridgeBusy=true;
+  if(!silent)render();
+  try{
+    const {data,error}=await db.rpc('get_fridge',{p_token:token});
+    if(generation!==state.fridgeGeneration)return;
+    if(data?.status==='session_expired'){fridgeSessionExpired();return;}
+    if(error || data?.status!=='ok')throw new Error('Bestand nicht verfügbar');
+    state.fridge=data;
+    state.fridgeError='';
+  }catch{
+    if(generation===state.fridgeGeneration)state.fridgeError='Bestand konnte nicht aktualisiert werden. Datenbank-Erweiterung prüfen.';
+  }finally{
+    if(generation===state.fridgeGeneration){state.fridgeBusy=false;render();}
+  }
+}
+
+function openFridgeEdit(index,mode){
+  if(!state.admin || state.adminTab!=='fridge' || !state.cashbookToken || state.fridgeBusy)return;
+  const item=state.fridge?.items?.[index];
+  if(!item || !['count','refill','minimum'].includes(mode))return;
+  const counted=item.quantity!==null && item.quantity!==undefined, refill=mode==='refill', minimum=mode==='minimum';
+  if((refill && !counted) || (mode==='count' && counted))return;
+  const entryId=crypto.randomUUID();
+  modal=`<div class="modal-wrap"><div class="modal admin-modal fridge-modal" role="dialog" aria-modal="true" aria-labelledby="fridgeTitle">
+    <h3 id="fridgeTitle">${minimum?'Mindestbestand ändern':refill?'Kühlschrank auffüllen':'Startbestand eintragen'}</h3>
+    <div class="payment-open"><span>${esc(item.name)}</span><strong>${minimum?Number(item.minimum)+' Stück':counted?Number(item.quantity)+' Stück':'Noch nicht erfasst'}</strong></div>
+    <form onsubmit="saveFridgeEdit(event,${index},'${mode}','${entryId}')">
+      <label class="field-label" for="fridgeQuantity">${minimum?'Warnung ab (Stück)':refill?'Neu hinzugefügte Stückzahl':'Tatsächlich vorhandene Stückzahl'}</label>
+      <input id="fridgeQuantity" class="admin-input" type="number" step="1" min="${refill?1:0}" max="100000" inputmode="numeric" value="${minimum?Number(item.minimum):''}" ${refill?`oninput="updateFridgeRefillPreview(${index})"`:''} required>
+      ${minimum?'<p class="muted">Der Warnwert gilt nur für diese Sorte. Der aktuelle Bestand bleibt unverändert.</p>':refill?`
+        <p class="muted">Die eingegebene Anzahl wird zum Bestand hinzugezählt.</p>
+        <div class="fridge-projection">Voraussichtlicher neuer Bestand <strong id="fridgeProjected">${Number(item.quantity)} Stück</strong></div>`:
+        '<p class="muted">Der Startbestand wird einmalig erfasst. Künftige Entnahmen werden automatisch abgezogen.</p>'}
+      <p id="fridgeEditError" role="alert"></p>
+      <div class="modal-actions"><button type="button" class="secondary" id="fridgeCancel" onclick="closeModal()">Abbrechen</button><button type="submit" id="fridgeSave">Speichern</button></div>
+    </form></div></div>`;
+  render();
+}
+
+function updateFridgeRefillPreview(index){
+  const item=state.fridge?.items?.[index],field=document.querySelector('#fridgeProjected');
+  const qty=fridgeInteger(document.querySelector('#fridgeQuantity')?.value);
+  if(item && field)field.textContent=(Number(item.quantity)+(qty??0))+' Stück';
+}
+
+function fridgeInteger(value){
+  const str=String(value??'').trim();
+  if(!/^\d{1,6}$/.test(str))return null;
+  const n=Number(str);
+  return n<=100000?n:null;
+}
+async function saveFridgeEdit(event,index,mode,operationId){
+  event?.preventDefault();
+  if(!state.admin || state.adminTab!=='fridge' || state.fridgeBusy || !state.fridge || !state.cashbookToken)return;
+  const item=state.fridge.items[index],refill=mode==='refill';
+  if(!item || !['count','refill','minimum'].includes(mode))return;
+  if(mode==='count' && item.quantity!==null && item.quantity!==undefined)return;
+  const qty=fridgeInteger(document.querySelector('#fridgeQuantity')?.value);
+  const err=document.querySelector('#fridgeEditError');
+  const fail=text=>{if(err)err.textContent=text;};
+  if(qty===null || (refill && qty===0))return fail('Bitte eine gültige ganze Stückzahl eingeben.');
+  const generation=state.fridgeGeneration,token=state.cashbookToken;
+  state.fridgeBusy=true;
+  const save=document.querySelector('#fridgeSave'),cancel=document.querySelector('#fridgeCancel');
+  if(save)save.disabled=true;if(cancel)cancel.disabled=true;
+  if(err)err.textContent='';
+  try{
+    const {data,error}=await db.rpc('change_fridge_stock',{p_token:token,p_drink_id:item.id,p_mode:mode,p_quantity:qty,p_minimum:null,p_expected_revision:item.revision??null,p_operation_id:operationId});
+    if(generation!==state.fridgeGeneration)return;
+    if(data?.status==='session_expired'){fridgeSessionExpired();return;}
+    if(data?.status==='conflict' || data?.status==='already_counted'){
+      state.fridgeBusy=false;modal=null;
+      await loadFridge();
+      return showToast('Startbestand wurde bereits erfasst.');
+    }
+    if(error || data?.status!=='ok')return fail('Speichern fehlgeschlagen. Bitte erneut versuchen.');
+    state.fridge=data;
+    state.fridgeError='';
+    modal=null;
+    showToast(mode==='minimum'?'Mindestbestand gespeichert':refill?'Kühlschrank aufgefüllt':'Startbestand gespeichert');
+  }catch{if(generation===state.fridgeGeneration)fail('Speichern fehlgeschlagen. Bitte erneut versuchen.');}
+  finally{
+    if(generation===state.fridgeGeneration)state.fridgeBusy=false;
+    if(save)save.disabled=false;if(cancel)cancel.disabled=false;
+  }
+}
+
 
 /* =========================
    ADMIN KASSENBUCH
